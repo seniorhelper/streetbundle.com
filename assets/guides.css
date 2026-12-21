@@ -1,0 +1,111 @@
+/* StreetBundle guides + HOA pages. Loaded after site.css; reuses its variables. */
+.updated{margin-top:12px;font:500 .8rem var(--f-mono);color:var(--ink-2)}
+.guide h2{scroll-margin-top:80px}
+.guide strong{color:var(--ink)}
+.answer{background:var(--surface);border:2px solid var(--ink);border-radius:10px;padding:clamp(16px,3vw,24px);box-shadow:6px 6px 0 var(--lime);margin-bottom:8px}
+.prose .answer-h{margin:0 0 10px;font-size:1.25rem}
+.answer ol,.answer p{margin-bottom:0}
+.answer p{color:var(--ink)}
+
+/* copy-ready templates */
+.tpl-box{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px;display:grid;gap:10px}
+.prose .tpl-label,.tpl-label{margin:0;font:600 .75rem/1.2 var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2)}
+.tpl{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border:1px dashed var(--ink-2);border-radius:var(--r);padding:12px 14px;color:var(--ink);font-size:.97rem;line-height:1.55}
+.tpl:focus{outline:3px solid var(--sky);outline-offset:2px}
+.copy-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.copy-msg{font-size:.88rem;font-weight:600;color:var(--ok)}
+.copy-msg.warn{color:#7A4A06}
+
+/* worked example / precedent box */
+.worked{background:var(--surface-2);border-left:4px solid var(--lime-ink);border-radius:var(--r);padding:16px 18px;margin:24px 0}
+.prose .worked h2{margin:0 0 10px;font-size:1.3rem}
+.worked p{color:var(--ink-2)}
+.worked p:last-child{margin-bottom:0}
+
+/* readiness checklist */
+.ready{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:8px 16px;margin:0 0 12px;display:grid}
+.ready-item{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;min-height:48px;padding:6px 0;border-top:1px solid var(--line);font-weight:500;color:var(--ink);cursor:pointer}
+.ready-item:first-of-type{border-top:0}
+.ready-item input{width:22px;min-height:22px;margin:0;accent-color:var(--ink)}
+.ready-item input:checked+span{text-decoration:line-through;text-decoration-color:var(--ink-2);color:var(--ink-2)}
+.prose .ready-out{font-weight:600;color:var(--ink);background:var(--surface-2);border-radius:var(--r);padding:10px 12px}
+.ready-out.done{background:#DDF3E5;color:#14532D}
+
+/* printable sign-up sheet */
+.sheet{margin-top:20px;background:#fff;border:2px solid var(--ink);border-radius:8px;padding:18px;color:var(--ink)}
+.sheet-title{font:700 1.3rem/1.2 var(--f-display)}
+.sheet-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;margin:14px 0}
+.sheet-fields p{display:flex;gap:8px;align-items:flex-end;font-weight:600;font-size:.92rem}
+.sheet-fields .line{flex:1;border-bottom:1.5px solid var(--ink);min-height:1.2em}
+.sheet-table{min-width:760px;border:1.5px solid var(--ink)}
+.sheet-table th,.sheet-table td{border:1px solid var(--ink-2);padding:6px}
+.sheet-table th{color:var(--ink);font-size:.68rem;vertical-align:bottom}
+.sheet-table td{height:34px}
+.sheet-foot{margin-top:12px;font-size:.82rem;color:var(--ink-2)}
+@media (max-width:600px){.sheet-fields{grid-template-columns:1fr}}
+
+/* per-home quote comparison */
+.cmp{background:var(--surface);border:2px solid var(--ink);border-radius:10px;padding:clamp(16px,3vw,24px);margin:8px 0 24px;display:grid;gap:14px}
+.prose .cmp h3{margin:0}
+.prose .cmp p{margin:0}
+.cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.cmp-q{border:1px solid var(--line);border-radius:var(--r);padding:12px;margin:0;display:grid;gap:10px;min-width:0}
+.cmp-q legend{font:600 .8rem var(--f-mono);letter-spacing:.08em;text-transform:uppercase;padding:0 6px}
+.cmp-out{background:var(--surface-2);border-radius:var(--r);padding:12px 14px;font-weight:600;color:var(--ink);display:grid;gap:6px}
+.cmp-out .big{font:700 1.3rem/1.2 var(--f-display)}
+@media (max-width:600px){.cmp-grid{grid-template-columns:1fr}}
+
+/* route density diagram */
+.diagram{margin:24px 0;max-width:none}
+.diagram-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.diagram svg{width:100%;height:auto;display:block}
+.diagram figcaption{margin-top:8px;font-size:.85rem;color:var(--ink-2)}
+@media (max-width:600px){.diagram-pair{grid-template-columns:1fr}}
+.d-bg{fill:#fff;stroke:var(--line);stroke-width:2}
+.d-h{font:700 15px var(--f-display);fill:var(--ink)}
+.d-s{font:500 11px var(--f-mono);fill:var(--ink-2)}
+.d-route{fill:none;stroke:var(--coral);stroke-width:3;stroke-dasharray:7 6;stroke-linejoin:round}
+.d-hop{fill:none;stroke:var(--ink);stroke-width:4}
+.d-street{fill:var(--surface-2);stroke:var(--line)}
+.d-shop{fill:var(--ink)}
+.d-house{fill:var(--lime);stroke:var(--ink);stroke-width:2;stroke-linejoin:round}
+
+.cost-table{margin:0 0 14px;background:var(--surface);border:1px solid var(--line)}
+.cost-table td{color:var(--ink);vertical-align:top}
+.sources{font-size:.92rem}
+.sources a{overflow-wrap:anywhere}
+.prose .more{margin-top:18px;color:var(--ink)}
+.prose .more a{display:inline-block;padding:10px 0}
+
+/* hub cards */
+.guide-card{text-decoration:none;color:var(--ink);border-width:2px;transition:transform .12s,box-shadow .12s}
+.guide-card:hover{transform:translateY(-2px);box-shadow:5px 5px 0 var(--lime);border-color:var(--ink)}
+.card-h{font-size:1.25rem;line-height:1.2}
+.card-go{font-weight:700;margin-top:4px}
+.hoa-callout{padding:20px}
+.faq-list h3{margin:22px 0 6px}
+.hero-ctas .btn{min-height:46px}
+
+/* print: default = article without chrome; html.print-sheet = the sign-up sheet only */
+@media print{
+  .demo-bar,header.top,.cta-band,footer,.sig,.hero-ctas,.copy-row,.no-print,.skip{display:none!important}
+  body{background:#fff}
+  section.band{padding-block:12px}
+  .sheet-sec{break-before:page}
+  html.print-sheet body>*{display:none!important}
+  html.print-sheet body>main{display:block!important}
+  html.print-sheet main>*{display:none!important}
+  html.print-sheet main>.sheet-sec{display:block!important;break-before:auto;padding:0;border:0;background:#fff}
+  html.print-sheet .sheet{margin:0;border:0;padding:0}
+  .sheet-table{min-width:0;width:100%}
+  .sheet-table td{height:.42in}
+  .sheet .scroll-x{overflow:visible}
+}
+@page{size:letter landscape;margin:.45in}
+
+/* tap targets on these pages (site-wide chrome measures 40-41px; flagged for site.css) */
+.crumbs a{padding-block:14px}
+@media (min-width:901px){.nav a{min-height:44px;display:inline-flex;align-items:center}}
+.d-drive{stroke:var(--ink-2);stroke-width:3}
+.worked .tpl-label{margin-bottom:8px}
+.guide-card{grid-template-rows:auto auto 1fr auto}

@@ -2,7 +2,7 @@
 :root{
   --bg:#F3F7F1; --surface:#FFFFFF; --surface-2:#E8F0E4;
   --ink:#14241A; --ink-2:#3D5245; --line:#CCD9C8;
-  --lime:#C6F04A; --lime-ink:#14241A; --coral:#E8553A; --sky:#2F7FD6;
+  --lime:#C6F04A; --lime-ink:#14241A; --coral:#C8462D; --sky:#2F7FD6;
   --ok:#1F8A4C; --warn:#B7791F;
   --f-display:"Space Grotesk","Segoe UI",system-ui,sans-serif;
   --f-body:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -317,3 +317,29 @@ footer .cols a{display:block;padding:10px 0}
 .w-err:empty{display:none}
 .nav a{white-space:nowrap}
 @media (max-width:1240px) and (min-width:901px){.hdr-call{width:44px;padding:0;justify-content:center}.hdr-call span{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.nav a{padding:8px 7px}}
+
+/* v2.2 copy + SEO pass */
+footer .fh{margin:0 0 10px;font:600 .8rem var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2)}
+h2.as-h3{font-size:1.2rem;font-weight:600}
+.prose h2.as-h3{margin:24px 0 8px}
+@media (max-width:700px){.demo-bar .dm-long{display:none}.demo-bar .wrap{flex-wrap:nowrap}.demo-bar .demo-msg{flex:1 1 auto}}
+.status-line{margin-top:14px;max-width:72ch;background:#FFF6D6;border:1px solid #EAD7A0;border-radius:var(--r);padding:10px 14px;font-size:.92rem;color:#5C4A12}
+.status-line a{color:#5C4A12;font-weight:700}
+.data-use{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;font-size:.92rem;color:var(--ink-2);align-self:start}
+.data-use .du-h{font:600 .8rem var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink);margin-bottom:8px}
+.data-use ul{margin:0 0 10px;padding-left:18px}
+.data-use li{margin-bottom:6px}
+.lead-split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px;align-items:start}
+@media (max-width:860px){.lead-split{grid-template-columns:1fr}}
+.worked{margin-top:20px}
+.worked table{max-width:560px}
+.svc-list{columns:2;column-gap:28px;padding-left:18px;margin:12px 0 0}
+.svc-list li{margin-bottom:4px;break-inside:avoid}
+.svc-list a{display:inline-block;padding:6px 0}
+@media (max-width:600px){.svc-list{columns:1}}
+.top .wrap{flex-wrap:nowrap}
+.hdr-call{flex-shrink:0}
+
+/* tap targets on shared chrome */
+.crumbs a{display:inline-block;padding-block:14px}
+@media(min-width:901px){.nav a{min-height:44px;display:inline-flex;align-items:center}}

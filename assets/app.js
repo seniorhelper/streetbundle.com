@@ -518,6 +518,7 @@
   function refreshSession() { return API.session().then(function (s) { ME = s; paintHeader(); return s; }); }
   function paintHeader() {
     var slot = $("#acct"); if (!slot) return;
+    if (!LIVE && !TOOLS) { slot.textContent = ""; return; } /* public preview: no account chrome */
     if (!ME) { slot.innerHTML = '<a class="btn small" href="/account/">Sign in</a>'; return; }
     API.notifications().then(function (ns) {
       var unread = ns.filter(function (n) { return !n.read; }).length;
@@ -609,7 +610,7 @@
 
   pages.herd = function () {
     var id = qs("id") || qs("code"), root = $("#bundle-root");
-    if (!id) { root.innerHTML = '<div class="empty">No bundle selected. <a href="/bundles/">Browse bundles</a></div>'; return; }
+    if (!id) { root.innerHTML = '<h1 class="u-h1page">Bundle</h1><div class="empty">No bundle selected. <a href="/bundles/">Browse bundles</a></div>'; return; }
     function draw() {
       API.getHerd(id).then(function (d) {
         var h = d.herd, mine = d.mine, isPro = !!(ME && ME.pro), wb = d.bids.filter(function (b) { return b.id === h.winning_bid_id; })[0];

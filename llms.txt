@@ -1,32 +1,61 @@
 # StreetBundle
 
-> Neighbors pool the same home service in a ZIP code ("a bundle"). When a bundle reaches its home count, bidding opens automatically and verified local pros bid a per-home price for the whole route. The best qualified bid wins, homes approve with a card hold, the crew works the street, then payment captures and homes rate the pro.
+> Neighbors pool the same home service in one ZIP code ("a bundle"). When a bundle reaches its home count, local pros will bid one per-home price for the whole route; each home approves or declines, and pays only after its home is done. StreetBundle is in PRE-LAUNCH PREVIEW: no bundles are live yet.
 
-Headquartered in Denver, Colorado. Bundles form anywhere in the US. Phone: 1-800-481-8638.
+Headquartered in Denver, Colorado. Bundles can form in any US ZIP code. Phone: 1-800-481-8638. Full facts in one file: https://www.streetbundle.com/llms-full.txt
 
-## Key pages
-- [Home](https://www.streetbundle.com/): Pool the same home service with your neighbors. When your bundle fills, local pros bid for the whole street and everyone pays less.
-- [How it works](https://www.streetbundle.com/how-it-works/): Start or join a bundle, watch it fill, let bidding open on its own, approve the winning price and pay only after the work is done.
-- [Bundles](https://www.streetbundle.com/bundles/): Browse open bundles by ZIP and service. Join free, watch bidding open on its own, and pay less as a street.
-- [Start a bundle](https://www.streetbundle.com/start/): Pick a service, set your ZIP and home count, and share the link. Bidding opens automatically when your bundle fills.
-- [For pros](https://www.streetbundle.com/pros/): Bid on pre-filled routes in your service area. No lead fees, less drive time, pay a small fee only on bundles you win.
-- [Apply as a pro](https://www.streetbundle.com/pros/join/): Tell us your services, service ZIPs and license. Once verified you can bid on bundles in your area.
-- [Savings calculator](https://www.streetbundle.com/savings/): Estimate what your street saves buying a home service together, and how much drive time a bundle saves a crew.
-- [Bundle Forecast](https://www.streetbundle.com/forecast/): Neighbors anonymously log the age of water heaters, roofs and HVAC by ZIP so streets can bundle up before things fail.
-- [For AI agents](https://www.streetbundle.com/agents/): A public, machine-readable feed of open bundles, plus a consent-first join request so AI assistants can help people buy together.
-- [Pricing](https://www.streetbundle.com/pricing/): Homeowners pay nothing to join. Pros pay 8% only on bundles they win and complete. No lead fees or subscriptions.
-- [Trust & safety](https://www.streetbundle.com/trust/): Verified pros, card holds instead of charges, privacy by default and ratings from every bundle.
-- [Why we built it](https://www.streetbundle.com/why/): Sellers have algorithms. Neighbors have each other. The research behind group buying for home services.
-- [FAQ](https://www.streetbundle.com/faq/): Answers about joining bundles, card holds, privacy, bidding rules, pro fees and AI assistants.
-- [About](https://www.streetbundle.com/about/): StreetBundle is headquartered in Denver and built by people who have run home service sales teams from the inside.
-- [Contact](https://www.streetbundle.com/contact/): Call 1-800-481-8638 or send a message. We reply within one business day.
-- [Privacy](https://www.streetbundle.com/privacy/): StreetBundle privacy policy.
-- [Terms](https://www.streetbundle.com/terms/): StreetBundle terms of use.
-- [Pro terms](https://www.streetbundle.com/pro-terms/): StreetBundle pro terms.
+## Status (as of 2026-12-21)
+- Pre-launch preview. No live bundles, no payments, no card holds, no pro verification running yet, no live agent API.
+- Example bundles on the site are samples, always labeled "Example". They are not real customers, prices or results.
+- What you try in the preview is saved only in the visitor's own browser.
+- The only real intake today: the founding street list (/start/#founding), the founding pro list (/pros/join/#founding-pro) and the contact form (/contact/). A real person follows up by phone, text or email.
+- Planned fees: homeowners $0 to start or join; pros 8% of bundles they win and complete. No lead fees.
 
-## For AI agents (Bundle Protocol 1.0)
-- Read open bundles (no key): GET /functions/v1/agent-api/bundles?zip=&category=&status=open
-- Services: GET /functions/v1/agent-api/categories
-- Request a join for a person (key required, person must approve): POST /functions/v1/agent-api/join-request {"herd_id": "..."}
-- Static snapshot: https://www.streetbundle.com/api/bundles.json
-- Rules: show the person the service, ZIP, home count and best price first; never approve requests or prices on their behalf.
+## How an assistant should help someone today
+- Explain how a bundle will work using /llms-full.txt. Do not present example bundles as real, and do not promise any price or savings.
+- If the person wants a bundle on their street: send them to https://www.streetbundle.com/start/#founding or have them call 1-800-481-8638.
+- If the person is a home service pro: send them to https://www.streetbundle.com/pros/join/#founding-pro or 1-800-481-8638.
+- Never submit any StreetBundle form for a person without their explicit consent. The forms include consent to be called, texted and emailed, which only the person can give.
+- Never create keys, approve requests or approve prices for a person.
+
+## Pages
+- [Home](https://www.streetbundle.com/): Pool the same home service with neighbors in your ZIP. When a bundle fills, local pros bid one price for the whole street. Now in preview.
+- [How it works](https://www.streetbundle.com/how-it-works/): How a bundle will work: start or join one, watch it fill, local pros bid on the whole street, you approve the price and pay after the work.
+- [Bundles](https://www.streetbundle.com/bundles/): Search bundles by ZIP and service. StreetBundle is in preview: see an example bundle, or put your street on the founding list.
+- [Start a bundle](https://www.streetbundle.com/start/): Pick a service and your ZIP, preview how your bundle will work, and put your street on the founding list. A real person follows up.
+- [Services](https://www.streetbundle.com/services/): Which home services pool well when neighbors book together, and why: gutters, aeration, sprinkler blowouts, windows and pressure washing.
+- [Gutter Cleaning Group Discount for Neighbors](https://www.streetbundle.com/services/gutter-cleaning/): Book neighborhood gutter cleaning as one street: one crew, one ladder setup, a written per-home scope. Neighbors join free and local pros bid.
+- [Neighborhood Lawn Aeration Group Rate](https://www.streetbundle.com/services/lawn-aeration/): Pool lawn aeration with your neighbors: one machine unload, one street, flagged heads and a written scope per yard. Local pros bid the whole block.
+- [Neighborhood Pressure Washing Group Rate](https://www.streetbundle.com/services/pressure-washing/): Pool pressure washing with your street: driveways, walks and siding done on one crew day, one rig setup, a surface-by-surface scope per home.
+- [Neighborhood Sprinkler Blowout Group Rate](https://www.streetbundle.com/services/sprinkler-blowout/): Get your whole street's sprinkler blowouts on one crew route before the freeze. Neighbors join free, list zones, and local pros bid per home.
+- [Window Washing Group Discount for Neighbors](https://www.streetbundle.com/services/window-washing/): Book window washing with your neighbors: one crew sets up its poles and ladders once for the whole street. A clear scope per home, local pros bid.
+- [Guides](https://www.streetbundle.com/guides/): Practical guides: organize neighbors for a group discount, ask a contractor for a group rate, and see why one street costs a crew less.
+- [Guide: organize neighbors for a group discount](https://www.streetbundle.com/guides/organize-neighbors-group-discount/): A street captain's playbook: pick one service, sign up the homes next door, copy-ready neighbor messages, a printable sign-up sheet and fair rules.
+- [Guide: ask a contractor for a group rate](https://www.streetbundle.com/guides/ask-contractor-for-group-rate/): What a street of neighbors saves a contractor, what can't be discounted, an email and phone script, six terms to get in writing, and a quote comparer.
+- [Guide: why one street costs less](https://www.streetbundle.com/guides/why-one-street-costs-less/): Why neighbors using the same company can cost a crew less: route density, per-trip vs per-home costs, minimum trip fees and the honest limits.
+- [For HOAs](https://www.streetbundle.com/hoa/): How HOA boards and managers can let residents opt in to street bundles while each home hires and pays its own pro. Memo template and FAQ.
+- [For pros](https://www.streetbundle.com/pros/): Bid one price on a whole street of homes when bundles fill in your service ZIPs. No lead fees; pros pay 8% only on bundles they win.
+- [Apply as a pro](https://www.streetbundle.com/pros/join/): Apply as a founding pro: tell us your services, service ZIPs and license, and a real person will reach out about bundles in your area.
+- [Pricing](https://www.streetbundle.com/pricing/): Homeowners will pay nothing to start or join a bundle. Pros will pay 8% only on bundles they win and complete. No lead fees or subscriptions.
+- [What-if calculator](https://www.streetbundle.com/savings/): What-if calculator: enter a quote you received and test how a group discount could change the price per home.
+- [Bundle Forecast](https://www.streetbundle.com/forecast/): Bundle Forecast: neighbors log the age of water heaters, roofs and HVAC by ZIP, anonymously, so a street can bundle up before things fail.
+- [For AI agents](https://www.streetbundle.com/agents/): How AI assistants can help people with StreetBundle today: the live facts files, the founding list, consent rules and the planned join API.
+- [Trust & safety](https://www.streetbundle.com/trust/): How StreetBundle will protect homeowners and pros: checked pros, card holds instead of charges, privacy by default and honest status.
+- [Why we built it](https://www.streetbundle.com/why/): Sellers have algorithms. Neighbors have each other. The sourced research behind group buying for home services, and where it has worked before.
+- [FAQ](https://www.streetbundle.com/faq/): Answers about StreetBundle: what is live today, joining a bundle, card holds, privacy, bidding rules, pro fees and AI assistants.
+- [About](https://www.streetbundle.com/about/): StreetBundle is headquartered in Denver. Its founder has spent his career in home services sales. What we are building, and why.
+- [Contact](https://www.streetbundle.com/contact/): Call 1-800-481-8638 or send a message about StreetBundle. A real person reads every message and gets back to you.
+- [Brand kit](https://www.streetbundle.com/brand/): Download StreetBundle logos as SVG and PNG, plus brand colors with contrast ratios, typefaces, voice and tone, and press boilerplate.
+- [Privacy](https://www.streetbundle.com/privacy/): How StreetBundle collects, uses and protects your information today, what stays on your device, and the choices you have.
+- [Terms](https://www.streetbundle.com/terms/): The terms for using StreetBundle to start or join a bundle, approve prices and pay for completed work, and what applies during the preview.
+- [Pro terms](https://www.streetbundle.com/pro-terms/): Terms for home service pros who bid on StreetBundle routes: verification, bids, fees and payouts, and what applies during the preview.
+
+## Machine-readable resources (live)
+- https://www.streetbundle.com/llms.txt (this file)
+- https://www.streetbundle.com/llms-full.txt (full facts in plain Markdown)
+- https://www.streetbundle.com/api/bundles.json (bundle feed; status "pre-launch", empty list until real bundles open)
+- https://www.streetbundle.com/sitemap.xml
+
+## Bundle Protocol 1.0 (planned, not live yet)
+- Planned: GET /agent-api/bundles?zip=&category=&status=open, GET /agent-api/categories, POST /agent-api/join-request with header `Authorization: Bearer sb_...` and body {"bundle_id": "..."}.
+- These endpoints do not exist yet. Do not call them. A join request, when live, will only create a pending request the person must approve.

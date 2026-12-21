@@ -1,6 +1,8 @@
 {
   "streetbundle_protocol": "1.0",
-  "note": "Static snapshot. Live data: the agent-api endpoint listed in /llms.txt.",
-  "generated_at": "2026-11-11",
+  "status": "pre-launch",
+  "note": "StreetBundle is in pre-launch preview. No bundles are live yet, so this list is empty; an empty list means not launched, not no demand. There is no live agent API yet. To help a person today, send them to https://www.streetbundle.com/start/#founding or have them call 1-800-481-8638. Never submit a form for a person without their explicit consent.",
+  "docs": "https://www.streetbundle.com/llms-full.txt",
+  "generated_at": "2026-12-21",
   "bundles": []
 }

@@ -112,7 +112,7 @@
       if (g("service_zips") && !/^\s*\d{5}(\s*[, ]\s*\d{5})*\s*$/.test(g("service_zips"))) { say("List 5-digit service ZIPs, separated by commas.", true, "service_zips"); return; }
       if (kind === "pro" && has("service_zips") && !g("service_zips")) { say("Please list the ZIP codes you serve.", true, "service_zips"); return; }
       if (kind === "pro" && has("service") && !g("service")) { say("Please tell us the services you offer.", true, "service"); return; }
-      if (g("homes") && !/^\d{1,3}$/.test(g("homes"))) { say("Neighbors should be a number, like 6. Or leave it blank.", true, "homes"); return; }
+      if (g("homes") && !/^\d{1,5}$/.test(g("homes"))) { say("Number of homes should be digits only, like 6. Or leave it blank.", true, "homes"); return; }
       if (kind === "contact" && has("message") && !g("message")) { say("Please add a short message.", true, "message"); return; }
       var flagged = ["name", "company", "message"].filter(function (n) { return spammy(g(n)); })[0] || "";
       if (flagged) { say("Please take web links and promotional wording out of your " + (flagged === "message" ? "notes" : flagged) + ", keep it in plain English, then send again.", true, flagged); return; }
