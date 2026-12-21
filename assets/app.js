@@ -1,4 +1,4 @@
-/* StreetBundle app v2.0
+/* StreetBundle app v2.1
    One script for every page. Two data adapters behind one API:
    - LIVE: Supabase (auth, Postgres RPCs, triggers, realtime) + Stripe card holds, when keys are set in config.js
    - DEMO: the same API and the same trigger rules, saved in this browser, with a demo clock and role switcher
@@ -13,7 +13,11 @@
   /* ================= helpers ================= */
   function $(s, r) { return (r || document).querySelector(s); }
   function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
-  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"'`=]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;", "=": "&#61;" }[c]; }); }
+  function eu(s) { return encodeURIComponent(String(s == null ? "" : s)); }
+  function num(n) { n = Number(n); return isFinite(n) ? n : 0; }
+  /* https-only Stripe redirect check for URLs returned by edge functions */
+  function safeStripeUrl(u) { try { var x = new URL(String(u)); return x.protocol === "https:" && /(^|\.)stripe\.com$/.test(x.hostname) ? x.href : null; } catch (e) { return null; } }
   function money(n) { return n == null || isNaN(n) ? "—" : "$" + Math.round(n).toLocaleString("en-US"); }
   function money2(n) { return n == null || isNaN(n) ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function fmtDate(t) { if (!t) return "—"; var d = new Date(t); return isNaN(d) ? "—" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); }
@@ -60,10 +64,10 @@
     expired: { label: "Expired", chip: "" },
     cancelled: { label: "Cancelled", chip: "" }
   };
-  function chip(st) { var s = STATUS[st] || { label: st, chip: "" }; return '<span class="chip ' + s.chip + '">' + esc(s.label) + "</span>"; }
+  function chip(st) { var s = STATUS[st] || { label: st, chip: "" }; return '<span class="chip ' + esc(s.chip) + '">' + esc(s.label) + "</span>"; }
 
-  /* demo clock (DEMO mode only) */
-  var clockOffset = LIVE ? 0 : lsGet("hw2-clock", 0);
+  /* demo clock (DEMO mode only); a tampered value can't push time past +/- 10 years */
+  var clockOffset = LIVE ? 0 : Math.max(-3650 * DAY, Math.min(3650 * DAY, num(lsGet("hw2-clock", 0))));
   function now() { return Date.now() + clockOffset; }
 
   /* ================= DEMO adapter ================= */
@@ -119,8 +123,45 @@
       });
       return { v: 2, me: "me", users: users, pros: pros, cats: cats, herds: herds, members: members, bids: bids, events: events, reviews: [], forecast: [], notes: [], keys: [], agentReqs: [] };
     }
-    function load() { db = lsGet(DEMO_KEY, null); if (!db || db.v !== 2) { db = seed(); save(); } }
-    function save() { lsSet(DEMO_KEY, db); }
+    /* Shape-check saved demo state so tampered or corrupted JSON can't inject markup or break every page. */
+    var ID_RE = /^[A-Za-z0-9_-]{1,64}$/, MAX_RAW = 1500000;
+    function str(v, n) { return v == null ? "" : String(v).slice(0, n || 200); }
+    function isoOrNull(v) { if (v == null || v === "") return null; var d = new Date(v); return isNaN(d) ? null : String(v).slice(0, 40); }
+    function arr(a, n) { return Array.isArray(a) ? a.slice(-(n || 2000)) : []; }
+    function clean(raw) {
+      if (!raw || typeof raw !== "object" || raw.v !== 2 || !raw.users || typeof raw.users !== "object" || !raw.pros || typeof raw.pros !== "object") return null;
+      var cats = arr(raw.cats, 60).filter(function (c) { return c && ID_RE.test(c.slug); }).map(function (c, i) { return { slug: c.slug, label: str(c.label, 60), unit: "home", est_solo_price: Math.max(0, num(c.est_solo_price)), default_threshold: Math.max(3, Math.min(25, num(c.default_threshold) || 6)), sort: num(c.sort) || i }; });
+      if (!cats.length) return null;
+      var slugs = cats.map(function (c) { return c.slug; });
+      var roles = ["home", "pro", "admin"], users = {}, pros = {};
+      Object.keys(raw.users).slice(0, 200).forEach(function (k) { var u = raw.users[k]; if (!ID_RE.test(k) || !u || typeof u !== "object") return; users[k] = { id: k, role: roles.indexOf(u.role) >= 0 ? u.role : "home", first_name: str(u.first_name, 40), zip: /^\d{5}$/.test(u.zip) ? u.zip : "", street: str(u.street, 80), phone: str(u.phone, 20) }; });
+      Object.keys(raw.pros).slice(0, 200).forEach(function (k) { var p = raw.pros[k]; if (!ID_RE.test(k) || !p || typeof p !== "object") return; pros[k] = { id: k, business_name: str(p.business_name, 80), trades: arr(p.trades, 60).filter(function (t) { return slugs.indexOf(t) >= 0; }), service_zips: arr(p.service_zips, 200).filter(function (z) { return z === "*" || /^\d{5}$/.test(z); }), verified: p.verified === true, rating: Math.max(0, Math.min(5, num(p.rating))), jobs_done: Math.max(0, Math.floor(num(p.jobs_done))), license_no: str(p.license_no, 40), stripe_account_id: null }; });
+      var herds = arr(raw.herds, 500).filter(function (h) { return h && ID_RE.test(h.id) && /^\d{5}$/.test(h.zip) && slugs.indexOf(h.category) >= 0 && STATUS[h.status]; }).map(function (h) {
+        return { id: h.id, code: /^[A-Z0-9]{1,8}$/.test(h.code) ? h.code : "", category: h.category, zip: h.zip, street_area: str(h.street_area, 80), threshold: Math.max(1, Math.min(25, Math.floor(num(h.threshold)) || 6)), max_homes: Math.max(1, Math.min(25, Math.floor(num(h.max_homes)) || 25)), window_start: /^\d{4}-\d{2}-\d{2}$/.test(h.window_start) ? h.window_start : null, window_end: /^\d{4}-\d{2}-\d{2}$/.test(h.window_end) ? h.window_end : null, flex: h.flex === true, status: h.status, forming_expires_at: isoOrNull(h.forming_expires_at) || new Date(now() + DAY).toISOString(), bid_closes_at: isoOrNull(h.bid_closes_at), awarded_at: isoOrNull(h.awarded_at), winning_bid_id: ID_RE.test(h.winning_bid_id) ? h.winning_bid_id : null, scheduled_for: /^\d{4}-\d{2}-\d{2}$/.test(h.scheduled_for) ? h.scheduled_for : null, is_example: h.is_example === true, created_by: ID_RE.test(h.created_by) ? h.created_by : null, created_at: isoOrNull(h.created_at) || new Date(now()).toISOString() };
+      });
+      var hids = herds.map(function (h) { return h.id; }), okHerd = function (id) { return hids.indexOf(id) >= 0; };
+      var members = arr(raw.members, 5000).filter(function (m) { return m && okHerd(m.herd_id) && ID_RE.test(m.user_id); }).map(function (m) { return { herd_id: m.herd_id, user_id: m.user_id, first_name: str(m.first_name, 40), street: str(m.street, 80), flex_weeks: Math.max(0, Math.min(8, Math.floor(num(m.flex_weeks)))), notes: str(m.notes, 200), approved: m.approved === true, approved_at: isoOrNull(m.approved_at), payment_status: ["none", "held", "captured", "refunded"].indexOf(m.payment_status) >= 0 ? m.payment_status : "none", joined_at: isoOrNull(m.joined_at) || new Date(now()).toISOString() }; });
+      var bids = arr(raw.bids, 5000).filter(function (b) { return b && ID_RE.test(b.id) && okHerd(b.herd_id) && ID_RE.test(b.pro_id); }).map(function (b) { return { id: b.id, herd_id: b.herd_id, pro_id: b.pro_id, per_home_price: Math.max(0, num(b.per_home_price)), flex_discount_pct: Math.max(0, Math.min(30, num(b.flex_discount_pct))), schedule_date: /^\d{4}-\d{2}-\d{2}$/.test(b.schedule_date) ? b.schedule_date : null, message: str(b.message, 160), status: ["active", "withdrawn", "won", "lost"].indexOf(b.status) >= 0 ? b.status : "withdrawn", created_at: isoOrNull(b.created_at) || new Date(now()).toISOString() }; });
+      var kinds = /^[a-z_]{1,30}$/;
+      var events = arr(raw.events, 5000).filter(function (e) { return e && okHerd(e.herd_id) && kinds.test(e.kind); }).map(function (e) { var p = e.payload || {}, q = {}; if (p.price != null) q.price = num(p.price); if (p.count != null) q.count = Math.floor(num(p.count)); if (p.stars != null) q.stars = num(p.stars); if (p.date) q.date = str(p.date, 10); return { id: ID_RE.test(e.id) ? e.id : uid(), herd_id: e.herd_id, kind: e.kind, payload: q, created_at: isoOrNull(e.created_at) || new Date(now()).toISOString() }; });
+      var reviews = arr(raw.reviews, 2000).filter(function (r) { return r && okHerd(r.herd_id) && ID_RE.test(r.user_id); }).map(function (r) { return { herd_id: r.herd_id, user_id: r.user_id, pro_id: ID_RE.test(r.pro_id) ? r.pro_id : null, stars: Math.max(1, Math.min(5, Math.round(num(r.stars)) || 1)), body: str(r.body, 600), created_at: isoOrNull(r.created_at) || new Date(now()).toISOString() }; });
+      var forecast = arr(raw.forecast, 2000).filter(function (r) { return r && /^\d{5}$/.test(r.zip) && slugs.indexOf(r.item) >= 0; }).map(function (r) { return { zip: r.zip, item: r.item, install_year: Math.floor(num(r.install_year)), created_at: isoOrNull(r.created_at) || new Date(now()).toISOString() }; });
+      var notes = arr(raw.notes, 1000).filter(function (n) { return n && ID_RE.test(n.user_id); }).map(function (n) { return { id: ID_RE.test(n.id) ? n.id : uid(), user_id: n.user_id, kind: str(n.kind, 30), herd_id: okHerd(n.herd_id) ? n.herd_id : null, title: str(n.title, 120), body: str(n.body, 300), read: n.read === true, created_at: isoOrNull(n.created_at) || new Date(now()).toISOString() }; });
+      var keys = arr(raw.keys, 50).filter(function (k) { return k && ID_RE.test(k.id) && ID_RE.test(k.user_id); }).map(function (k) { return { id: k.id, user_id: k.user_id, label: str(k.label, 40), created_at: isoOrNull(k.created_at) || new Date(now()).toISOString(), revoked: k.revoked === true, preview: str(k.preview, 12) }; });
+      var agentReqs = arr(raw.agentReqs, 200).filter(function (r) { return r && ID_RE.test(r.id) && ID_RE.test(r.user_id) && okHerd(r.herd_id); }).map(function (r) { return { id: r.id, user_id: r.user_id, herd_id: r.herd_id, action: "join", status: ["pending", "approved", "declined"].indexOf(r.status) >= 0 ? r.status : "pending", agent: str(r.agent, 40), created_at: isoOrNull(r.created_at) || new Date(now()).toISOString() }; });
+      return { v: 2, me: raw.me && users[raw.me] ? raw.me : null, users: users, pros: pros, cats: cats, herds: herds, members: members, bids: bids, events: events, reviews: reviews, forecast: forecast, notes: notes, keys: keys, agentReqs: agentReqs };
+    }
+    var lastRaw = null, lastClean = null;
+    function load() {
+      var raw = null; try { raw = localStorage.getItem(DEMO_KEY); } catch (e) {}
+      if (raw && raw === lastRaw && lastClean) { db = JSON.parse(lastClean); return; }
+      var parsed = null; if (raw && raw.length <= MAX_RAW) { try { parsed = JSON.parse(raw); } catch (e) {} }
+      db = parsed ? clean(parsed) : null;
+      if (!db) { db = seed(); }
+      var s = JSON.stringify(db);
+      if (s !== raw) save(); else { lastRaw = lastClean = s; }
+    }
+    function save() { var s = JSON.stringify(db); if (s.length > MAX_RAW) { db = seed(); s = JSON.stringify(db); } try { localStorage.setItem(DEMO_KEY, s); } catch (e) {} lastRaw = lastClean = s; }
     function me() { return db.users[db.me]; }
     function need() { if (!db.me || !db.users[db.me]) throw new Error("Sign in first."); return me(); }
     function herd(id) { var h = db.herds.filter(function (x) { return x.id === id || x.code === id; })[0]; if (!h) throw new Error("That bundle doesn't exist."); return h; }
@@ -156,7 +197,7 @@
       if (!h.is_example) setTimeout(function () { load(); var hh = db.herds.filter(function (x) { return x.id === h.id; })[0]; if (hh && hh.status === "bidding") { simBid(hh, "p1", 0.71); save(); bus(); } }, 6000);
     }
     function matches(p, h) { return (p.trades || []).indexOf(h.category) >= 0 && ((p.service_zips || []).indexOf("*") >= 0 || (p.service_zips || []).indexOf(h.zip) >= 0); }
-    function simBid(h, pid, f) { if (!matches(db.pros[pid], h)) return; insertBid(h, pid, Math.round(cat(h.category).est_solo_price * f), h.flex ? 6 : 0, h.window_start, "Sample bid from a demo pro."); }
+    function simBid(h, pid, f) { if (!matches(db.pros[pid], h)) return; insertBid(h, pid, Math.round(cat(h.category).est_solo_price * f), h.flex ? 6 : 0, h.window_start, "Sample bid from a sample pro (preview)."); }
     function insertBid(h, pid, price, flexPct, date, msg) {
       var before = bestPrice(h), prevLeader = leader(h);
       bidsOf(h.id).forEach(function (b) { if (b.pro_id === pid && b.status === "active") b.status = "withdrawn"; });
@@ -221,7 +262,7 @@
     return {
       kind: "demo",
       init: function () { load(); if (sweep()) bus(); return Promise.resolve(); },
-      session: function () { load(); return Promise.resolve(db.me ? Object.assign({}, me(), { pro: db.pros[db.me] || null, email: db.me === "me" ? "you@example.com" : db.me + "@example.com" }) : null); },
+      session: function () { load(); return Promise.resolve(db.me ? Object.assign({}, me(), { pro: db.pros[db.me] || null, email: "" }) : null); },
       signIn: function (email, role) { return P(function () {
         var id = role === "pro" ? "mypro" : role === "admin" ? "admin" : "me";
         if (!db.users[id]) db.users[id] = { id: id, role: role || "home", first_name: role === "admin" ? "Admin" : role === "pro" ? "Your crew" : "You", zip: "", street: "", phone: "" };
@@ -294,7 +335,7 @@
         var cy = new Date().getFullYear(), rows = {}, life = { "water-heater": 12, "roof-inspection": 20, "hvac-tuneup": 15, "dryer-vent": 1, "chimney-sweep": 1, "gutter-cleaning": 1 };
         db.forecast.filter(function (r) { return r.zip === zip; }).forEach(function (r) { (rows[r.item] = rows[r.item] || []).push(cy - r.install_year); });
         return Object.keys(rows).map(function (k) { var a = rows[k].sort(function (x, y) { return x - y; }), L = life[k] || 15; return { zip: zip, item: k, reports: a.length, median_age_years: a[Math.floor(a.length / 2)], due_next_2y: a.filter(function (x) { return x >= L - 2; }).length }; }); }); },
-      becomePro: function (a) { return P(function () { var u = need(); u.role = "pro"; db.pros[u.id] = Object.assign({ id: u.id, verified: false, rating: 0, jobs_done: 0 }, db.pros[u.id] || {}, { business_name: a.business_name, trades: a.trades, service_zips: a.service_zips, license_no: a.license_no }); notify(u.id, "pro_pending", null, "Application received", "We verify license and insurance before you can bid. In demo mode an admin can approve you from the admin page."); return db.pros[u.id]; }); },
+      becomePro: function (a) { return P(function () { var u = need(); u.role = "pro"; db.pros[u.id] = Object.assign({ id: u.id, verified: false, rating: 0, jobs_done: 0 }, db.pros[u.id] || {}, { business_name: a.business_name, trades: a.trades, service_zips: a.service_zips, license_no: a.license_no }); notify(u.id, "pro_pending", null, "Application received", "We verify license and insurance before you can bid. In the preview, an admin can approve you from the admin page."); return db.pros[u.id]; }); },
       myHerds: function () { return Q(function () { var u = need(); var ids = db.members.filter(function (m) { return m.user_id === u.id; }).map(function (m) { return m.herd_id; }); return db.herds.filter(function (h) { return ids.indexOf(h.id) >= 0; }).map(pub); }); },
       proBoard: function () { return Q(function () {
         var u = need(), p = db.pros[u.id]; if (!p) return { pro: null, open: [], bids: [], routes: [] };
@@ -306,7 +347,7 @@
       routeStops: function (id) { return Q(function () { var h = herd(id); if (!isWinner(h)) throw new Error("Only the winning pro sees the route."); if (["scheduled", "in_progress", "completed"].indexOf(h.status) < 0) return []; return membersOf(h.id).map(function (m, i) { return { first_name: m.first_name, street: m.street || "Address shared on approval", zip: h.zip, flex_weeks: m.flex_weeks, notes: m.notes || "" }; }); }); },
       notifications: function () { return Q(function () { var u = db.me; return db.notes.filter(function (n) { return n.user_id === u; }).slice().reverse(); }); },
       markRead: function () { return P(function () { db.notes.forEach(function (n) { if (n.user_id === db.me) n.read = true; }); }); },
-      createAgentKey: function (label) { return P(function () { var u = need(), raw = "hw_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); db.keys.push({ id: uid(), user_id: u.id, label: label || "My assistant", created_at: new Date(now()).toISOString(), revoked: false, preview: raw.slice(0, 7) + "…" }); return raw; }); },
+      createAgentKey: function (label) { return P(function () { var u = need(), raw = "sb_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); db.keys.push({ id: uid(), user_id: u.id, label: label || "My assistant", created_at: new Date(now()).toISOString(), revoked: false, preview: raw.slice(0, 7) + "…" }); return raw; }); },
       agentKeys: function () { return Q(function () { return db.keys.filter(function (k) { return k.user_id === db.me && !k.revoked; }); }); },
       agentRequests: function () { return Q(function () { return db.agentReqs.filter(function (r) { return r.user_id === db.me; }).map(function (r) { var h = db.herds.filter(function (x) { return x.id === r.herd_id; })[0]; return Object.assign({}, r, { herd: h ? pub(h) : null }); }); }); },
       demoAgentRequest: function () { return P(function () { var u = need(), h = db.herds.filter(function (x) { return x.status === "forming" && !x.is_example && !membersOf(x.id).some(function (m) { return m.user_id === u.id; }); })[0] || db.herds.filter(function (x) { return x.status === "forming"; })[0]; if (!h) throw new Error("No open bundles for the demo assistant to find."); db.agentReqs.push({ id: uid(), user_id: u.id, herd_id: h.id, action: "join", status: "pending", agent: "Demo assistant", created_at: new Date(now()).toISOString() }); notify(u.id, "agent_request", h.id, "Your assistant wants to join a bundle", cat(h.category).label + " in " + h.zip + ". Approve or decline."); }); },
@@ -359,7 +400,7 @@
     return {
       kind: "live",
       init: function () {
-        return loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2").then(function () {
+        return loadScript("/assets/vendor/supabase-2.120.1.js").then(function () {
           sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
           sb.auth.onAuthStateChange(function () { refreshMe().then(bus); });
           return refreshMe();
@@ -374,7 +415,7 @@
       categories: function () { return q(sb.from("categories").select("*").order("sort")); },
       listHerds: function (f) {
         f = f || {}; var x = sb.from("public_herds").select("*").order("created_at", { ascending: false }).limit(200);
-        if (f.zip) x = x.like("zip", f.zip + "%"); if (f.category) x = x.eq("category", f.category);
+        var zp = String(f.zip || "").replace(/\D+/g, "").slice(0, 5); if (zp) x = x.like("zip", zp + "%"); if (f.category) x = x.eq("category", f.category);
         if (f.status === "open") x = x.in("status", ["forming", "bidding"]); else if (f.status) x = x.eq("status", f.status);
         return q(x);
       },
@@ -404,7 +445,7 @@
       reportForecast: function (z, i, y) { return rpc("report_forecast", { p_zip: z, p_item: i, p_install_year: Number(y) }); },
       forecastByZip: function (z) { return q(sb.from("forecast_by_zip").select("*").eq("zip", z)); },
       becomePro: function (a) { return rpc("become_pro", { p_business_name: a.business_name, p_trades: a.trades, p_service_zips: a.service_zips, p_license_no: a.license_no }).then(function (r) { return refreshMe().then(function () { return r; }); }); },
-      proConnect: function () { return fn("stripe-connect", { action: "onboard" }).then(function (j) { if (j.url) location.href = j.url; }); },
+      proConnect: function () { return fn("stripe-connect", { action: "onboard" }).then(function (j) { var u = j && safeStripeUrl(j.url); if (u) location.href = u; else if (j && j.url) throw new Error("Unexpected payout link. Please call us."); }); },
       myHerds: function () { if (!user) return Promise.resolve([]); return q(sb.from("herd_members").select("herd_id").eq("user_id", user.id)).then(function (rows) { var ids = rows.map(function (r) { return r.herd_id; }); return ids.length ? q(sb.from("public_herds").select("*").in("id", ids)) : []; }); },
       proBoard: function () {
         if (!pro) return Promise.resolve({ pro: null, open: [], filling: [], bids: [], routes: [] });
@@ -446,24 +487,24 @@
   /* ================= shared UI ================= */
   var ME = null, CATS = [];
   function catLabel(s) { var c = CATS.filter(function (x) { return x.slug === s; })[0]; return c ? c.label : s; }
-  function catOptions(sel, any) { return (any ? '<option value="">' + any + "</option>" : "") + CATS.map(function (c) { return '<option value="' + c.slug + '"' + (c.slug === sel ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join(""); }
-  function homesTxt(n, t) { return n >= t ? n + " homes" : n + "/" + t + " homes"; }
-  function meter(n, t) { var s = "", total = Math.max(t, n); for (var i = 0; i < total; i++) s += "<i" + (i < n ? ' class="on"' : "") + "></i>"; return '<div class="meter" aria-label="' + n + " of " + t + ' homes">' + s + "</div>"; }
+  function catOptions(sel, any) { return (any ? '<option value="">' + esc(any) + "</option>" : "") + CATS.map(function (c) { return '<option value="' + esc(c.slug) + '"' + (c.slug === sel ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join(""); }
+  function homesTxt(n, t) { n = num(n); t = num(t); return n >= t ? n + " homes" : n + "/" + t + " homes"; }
+  function meter(n, t) { n = Math.max(0, Math.min(500, Math.floor(num(n)))); t = Math.max(0, Math.min(500, Math.floor(num(t)))); var s = "", total = Math.max(t, n); for (var i = 0; i < total; i++) s += "<i" + (i < n ? ' class="on"' : "") + "></i>"; return '<div class="meter" aria-label="' + n + " of " + t + ' homes">' + s + "</div>"; }
   function herdCard(h) {
-    var pct = Math.min(100, Math.round(h.member_count / h.threshold * 100)), save = h.best_price && h.est_solo_price ? Math.max(0, Math.round((1 - h.best_price / h.est_solo_price) * 100)) : null;
+    var pct = Math.max(0, Math.min(100, Math.round(num(h.member_count) / (num(h.threshold) || 1) * 100))), save = h.is_example && h.best_price && h.est_solo_price ? Math.max(0, Math.round((1 - h.best_price / h.est_solo_price) * 100)) : null;
     return '<article class="hcard"><div class="meta">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.flex ? '<span class="chip">Flex timing</span>' : "") + "</div>" +
       '<h3><a href="/bundle/?id=' + encodeURIComponent(h.id) + '">' + esc(h.label || catLabel(h.category)) + "</a></h3>" +
-      '<p class="muted">' + esc(h.street_area || "Neighborhood") + " · " + esc(h.zip) + "</p>" + meter(h.member_count, h.threshold) +
-      '<div class="bar"><b style="width:' + pct + '%"></b></div><div class="stats"><span>' + homesTxt(h.member_count, h.threshold) + "</span><span>" +
-      (h.status === "bidding" ? "Closes in " + timeLeft(h.bid_closes_at) : h.best_price ? money(h.best_price) + "/home" + (save ? " · " + save + "% off" : "") : "Solo ~" + money(h.est_solo_price)) + "</span></div>" +
-      '<a class="btn small" href="/bundle/?id=' + encodeURIComponent(h.id) + '">' + (h.status === "forming" ? "Join this bundle" : "View bundle") + "</a></article>";
+      '<p class="muted">' + esc(h.street_area || "Your street") + " · " + esc(h.zip) + "</p>" + meter(h.member_count, h.threshold) +
+      '<div class="bar"><b data-pct="' + pct + '"></b></div><div class="stats"><span>' + homesTxt(h.member_count, h.threshold) + "</span><span>" +
+      (h.status === "bidding" ? "Closes in " + timeLeft(h.bid_closes_at) : h.best_price ? money(h.best_price) + "/home" + (save ? " · example " + save + "% below" : "") : h.is_example && h.est_solo_price ? "Example solo quote " + money(h.est_solo_price) : "Waiting for bids") + "</span></div>" +
+      '<a class="btn small" href="/bundle/?id=' + encodeURIComponent(h.id) + '">' + (h.is_example ? "See this example" : h.status === "forming" ? "Join this bundle" : "View bundle") + "</a></article>";
   }
   function requireSignIn(role, why) {
     return new Promise(function (res, rej) {
       if (ME) return res(ME);
       modal('<h3>' + (role === "pro" ? "Sign in as a pro" : "Sign in to continue") + '</h3><p class="muted">' + esc(why || "We'll email you a sign-in link. No password.") + '</p>' +
-        '<form id="si" class="list"><label>First name<input name="first" autocomplete="given-name" placeholder="Your first name" required></label><label>Email<input name="email" type="email" autocomplete="email" placeholder="you@email.com" required></label>' +
-        '<div class="actions"><button class="btn primary" type="submit">' + (LIVE ? "Email me a link" : "Continue (demo)") + '</button><button class="btn" type="button" data-close>Cancel</button></div></form>', function (m, close) {
+        '<form id="si" class="list"><label>First name<input name="first" autocomplete="given-name" placeholder="Your first name" required></label><label>Email<input name="email" type="email" autocomplete="email" placeholder="Your email" required></label>' +
+        '<div class="actions"><button class="btn primary" type="submit">' + (LIVE ? "Email me a link" : "Continue (preview)") + '</button><button class="btn" type="button" data-close>Cancel</button></div></form>', function (m, close) {
         $("#si", m).onsubmit = function (e) {
           e.preventDefault(); var f = e.target;
           API.signIn(f.email.value.trim(), role, f.first.value.trim()).then(function (r) {
@@ -483,22 +524,35 @@
       slot.innerHTML = '<a class="bell" href="/account/#alerts" aria-label="Alerts">&#128276;' + (unread ? "<b>" + unread + "</b>" : "") + '</a><a class="btn small" href="' + (ME.pro ? "/pros/dashboard/" : "/account/") + '">' + esc(ME.first_name || "Account") + "</a>";
     }).catch(function () {});
   }
+  /* Preview notice is static HTML on every page (no layout shift). LIVE mode removes it.
+     Tester tools (roles, clock, reset) appear only with ?demo=1 or the sb-demo-tools flag. */
+  var TOOLS = false;
+  if (!LIVE) { try { if (/(^|[?&])demo=1(&|$)/.test(location.search.slice(1))) localStorage.setItem("sb-demo-tools", "1"); TOOLS = localStorage.getItem("sb-demo-tools") === "1"; } catch (e) {} }
   function demoBar() {
-    if (LIVE) return;
-    var b = document.createElement("div"); b.className = "demo-bar";
-    b.innerHTML = '<div class="wrap"><b>Demo mode</b><span>Saved on this device. Try every role:</span>' +
-      '<button type="button" data-role="home">Homeowner</button><button type="button" data-role="pro">Pro</button><button type="button" data-role="admin">Admin</button>' +
-      '<button type="button" data-skip="24">Skip 24h</button><button type="button" data-skip="49">Skip 49h</button><button type="button" data-reset>Reset demo</button><span class="mono" id="demo-clock"></span></div>';
-    document.body.insertBefore(b, document.body.firstChild);
-    function clk() { var c = $("#demo-clock"); if (c) c.textContent = clockOffset ? "Demo clock: +" + Math.round(clockOffset / HOUR) + "h" : ""; }
+    var b = $("#demo-bar");
+    if (LIVE) { if (b) b.remove(); return; }
+    if (!b || !TOOLS) return;
+    var tools = document.createElement("div"); tools.className = "demo-tools";
+    tools.innerHTML = '<span>Tester tools, view as:</span><button type="button" data-role="home">Homeowner</button><button type="button" data-role="pro">Pro</button><button type="button" data-role="admin">Admin</button>' +
+      '<button type="button" data-skip="24">Skip 24h</button><button type="button" data-skip="49">Skip 49h</button><button type="button" data-reset>Reset preview</button><button type="button" data-off>Hide tools</button><span class="mono" id="demo-clock"></span>';
+    $(".wrap", b).appendChild(tools);
+    function clk() { var c = $("#demo-clock"); if (c) c.textContent = clockOffset ? "Preview clock: +" + Math.round(clockOffset / HOUR) + "h" : ""; }
     clk();
-    b.addEventListener("click", function (e) {
-      var r = e.target.getAttribute("data-role"), s = e.target.getAttribute("data-skip");
-      if (r) API.signIn("", r).then(refreshSession).then(function () { if (r === "pro" && ME && !ME.pro) toast("You're a pro now. Fill in your pro profile to bid."); else toast("Viewing as " + (r === "home" ? "a homeowner" : r === "pro" ? "a pro" : "an admin")); bus(); });
-      if (s) API.skipAhead(Number(s)).then(function () { clk(); toast("Clock moved ahead " + s + " hours. Timers and triggers ran."); });
-      if (e.target.hasAttribute("data-reset")) API.reset().then(function () { clk(); return refreshSession(); }).then(function () { toast("Demo reset."); });
+    tools.addEventListener("click", function (e) {
+      var t = e.target.closest("button"); if (!t) return;
+      if (t.hasAttribute("data-off")) { try { localStorage.removeItem("sb-demo-tools"); } catch (er) {} tools.remove(); return; }
+      var r = t.getAttribute("data-role"), s = t.getAttribute("data-skip");
+      if (r) API.signIn("", r).then(refreshSession).then(function () { if (r === "pro" && ME && !ME.pro) toast("You're a pro in the preview. Fill in your pro profile to bid."); else toast("Viewing the preview as " + (r === "home" ? "a homeowner" : r === "pro" ? "a pro" : "an admin")); bus(); });
+      if (s) API.skipAhead(Number(s)).then(function () { clk(); toast("Preview clock moved ahead " + s + " hours. Timers and triggers ran."); });
+      if (t.hasAttribute("data-reset")) API.reset().then(function () { clk(); return refreshSession(); }).then(function () { toast("Preview reset."); });
     });
   }
+  /* progress bars: width set through CSSOM so the strict CSP needs no inline styles */
+  function paintBars(root) { $$("[data-pct]", root).forEach(function (el) { var v = Math.max(0, Math.min(100, num(el.getAttribute("data-pct")))); el.style.width = v + "%"; }); }
+  function watchBars() { paintBars(document); if (window.MutationObserver) new MutationObserver(function () { paintBars(document); }).observe(document.body, { childList: true, subtree: true }); }
+  /* Lead Net founding sections are for the preview only; LIVE mode keeps its own flows */
+  function foundingSections() { $$("[data-founding]").forEach(function (el) { el.hidden = LIVE; }); }
+  function prefill(form, vals) { if (!form) return; Object.keys(vals).forEach(function (k) { var f = form.elements[k]; if (f && vals[k] && !f.value) f.value = vals[k]; }); }
   function wireChrome() {
     var btn = $(".menu-btn"), nav = $("#nav");
     if (btn && nav) btn.addEventListener("click", function () { var o = nav.classList.toggle("open"); btn.setAttribute("aria-expanded", o); });
@@ -509,7 +563,7 @@
   function heroForm() {
     $$(".hero-form").forEach(function (f) {
       var sel = $("select", f); if (sel) sel.innerHTML = catOptions("", "Any service");
-      f.addEventListener("submit", function (e) { e.preventDefault(); var z = $("input", f).value.trim(); if (!zipOk(z)) return toast("Enter a 5-digit ZIP code.", true); location.href = "/bundles/?zip=" + z + (sel && sel.value ? "&category=" + sel.value : ""); });
+      f.addEventListener("submit", function (e) { e.preventDefault(); var z = $("input", f).value.trim(); if (!zipOk(z)) return toast("Enter a 5-digit ZIP code.", true); location.href = "/bundles/?zip=" + eu(z) + (sel && sel.value ? "&category=" + eu(sel.value) : ""); });
     });
   }
 
@@ -521,13 +575,19 @@
       API.listHerds({ status: "" }).then(function (hs) {
         var open = hs.filter(function (h) { return h.status === "forming" || h.status === "bidding"; });
         var hero = open.filter(function (h) { return h.status === "bidding"; })[0] || open[0];
-        if (hero && $("#hero-live")) $("#hero-live").innerHTML = '<div class="row"><span class="eyebrow">Live bundle</span>' + chip(hero.status) + (hero.is_example ? '<span class="chip ex">Example</span>' : "") + '</div><h3 style="margin-top:10px">' + esc(hero.label) + '</h3><p class="muted">' + esc(hero.street_area) + " · " + hero.zip + "</p>" + meter(hero.member_count, hero.threshold) +
-          '<div class="row"><span class="mono">' + homesTxt(hero.member_count, hero.threshold) + '</span><span class="mono">' + (hero.best_price ? "Best " + money(hero.best_price) + "/home" : "Solo ~" + money(hero.est_solo_price)) + '</span></div><p style="margin-top:12px"><a class="btn small primary" href="/bundle/?id=' + hero.id + '">See this bundle</a></p>';
+        if (hero && $("#hero-live")) $("#hero-live").innerHTML = '<div class="row"><span class="eyebrow">' + (hero.is_example ? "Example bundle" : "Live bundle") + '</span>' + chip(hero.status) + (hero.is_example ? '<span class="chip ex">Example</span>' : "") + '</div><h3 class="u-mt10">' + esc(hero.label) + '</h3><p class="muted">' + esc(hero.street_area) + " · " + esc(hero.zip) + "</p>" + meter(hero.member_count, hero.threshold) +
+          '<div class="row"><span class="mono">' + homesTxt(hero.member_count, hero.threshold) + '</span><span class="mono">' + (hero.best_price ? "Best " + money(hero.best_price) + "/home" : hero.is_example && hero.est_solo_price ? "Example solo quote " + money(hero.est_solo_price) : "Waiting for bids") + '</span></div><p class="u-mt12"><a class="btn small primary" href="/bundle/?id=' + eu(hero.id) + '">' + (hero.is_example ? "See this example" : "See this bundle") + '</a></p>';
         var homes = hs.reduce(function (s, h) { return s + h.member_count; }, 0), bidding = hs.filter(function (h) { return h.status === "bidding"; }).length;
-        var savings = hs.filter(function (h) { return h.best_price && h.est_solo_price; }).map(function (h) { return 1 - h.best_price / h.est_solo_price; });
-        var avg = savings.length ? Math.round(savings.reduce(function (a, b) { return a + b; }, 0) / savings.length * 100) : 0;
-        if ($("#live-stats")) $("#live-stats").innerHTML = [["Open bundles", open.length], ["Homes in bundles", homes], ["Bidding right now", bidding], ["Avg. bundle price vs. solo", avg ? "−" + avg + "%" : "—"]].map(function (s) { return '<div class="tile"><span class="num">' + s[1] + '</span><span class="muted">' + s[0] + "</span></div>"; }).join("");
-        if ($("#home-bundles")) $("#home-bundles").innerHTML = open.slice(0, 6).map(herdCard).join("") || '<div class="empty">No open bundles yet. <a href="/start/">Start the first one.</a></div>';
+        var ls = $("#live-stats");
+        if (ls) {
+          var exOnly = !LIVE || (hs.length > 0 && hs.every(function (h) { return h.is_example; }));
+          var labels = exOnly ? ["Example: open bundles", "Example: homes in bundles", "Example: bundles taking bids"] : ["Open bundles", "Homes in bundles", "Bidding right now"];
+          ls.innerHTML = [[labels[0], open.length], [labels[1], homes], [labels[2], bidding]].map(function (s) { return '<div class="tile"><span class="num">' + esc(s[1]) + '</span><span class="muted">' + esc(s[0]) + "</span></div>"; }).join("");
+          var cap = $("#live-stats-cap");
+          if (exOnly && !cap) { cap = document.createElement("p"); cap.id = "live-stats-cap"; cap.className = "ex-caption"; cap.textContent = "Example street activity. This is how a busy ZIP looks. These are sample bundles, not real customers or results."; ls.parentNode.insertBefore(cap, ls); }
+          if (!exOnly && cap) cap.remove();
+        }
+        if ($("#home-bundles")) $("#home-bundles").innerHTML = open.slice(0, 6).map(herdCard).join("") || '<div class="empty">No open bundles yet. <a href="' + (LIVE ? "/start/" : "/start/#founding") + '">Start the first one.</a></div>';
       }).catch(fail);
     }
     draw(); onChange(draw);
@@ -538,7 +598,7 @@
     c.innerHTML = catOptions(qs("category") || "", "All services"); z.value = qs("zip") || "";
     function draw() {
       API.listHerds({ zip: z.value.trim(), category: c.value, status: s.value }).then(function (hs) {
-        $("#board").innerHTML = hs.map(herdCard).join("") || '<div class="empty"><p><b>No bundles match yet.</b></p><p>Be the first on your street. It takes a minute.</p><p class="mt"><a class="btn primary" href="/start/?zip=' + esc(z.value) + "&category=" + esc(c.value) + '">Start a bundle here</a></p></div>';
+        $("#board").innerHTML = hs.map(herdCard).join("") || '<div class="empty"><p><b>No bundles match yet.</b></p><p>Be the first on your street. It takes a minute.</p><p class="mt"><a class="btn primary" href="/start/?zip=' + eu(z.value.trim()) + "&category=" + eu(c.value) + (LIVE ? "" : "#founding") + '">' + (LIVE ? "Start a bundle here" : "Get my street on the founding list") + '</a></p></div>';
         $("#board-count").textContent = hs.length + " bundle" + (hs.length === 1 ? "" : "s");
       }).catch(fail);
     }
@@ -558,30 +618,30 @@
         var idx = steps.map(function (x) { return x[0]; }).indexOf(h.status);
         var tl = steps.map(function (x, i) { return '<div class="' + (i < idx || h.status === "completed" ? "done" : i === idx ? "now" : "") + '">' + x[1] + "</div>"; }).join("");
         var act = "";
-        if (h.is_example) act = '<div class="notice">This is an example bundle so you can see how it works. <a href="/start/?zip=' + h.zip + "&category=" + h.category + '">Start a real one for your street</a>.</div>';
+        if (h.is_example) act = '<div class="notice">This is an example bundle so you can see how it works. The homes, bids and pros on it are samples, not real customers. <a href="/start/?zip=' + eu(h.zip) + "&category=" + eu(h.category) + (LIVE ? "" : "#founding") + '">Start a real one for your street</a>.</div><p class="mt"><a class="btn primary" href="/start/?zip=' + eu(h.zip) + "&service=" + eu(h.category) + '">Start the real one for your ZIP</a></p>';
         else if (!mine && (h.status === "forming" || h.status === "bidding") && !isPro) act = '<form id="join-f" class="form"><h3>Join this bundle</h3><label>How flexible is your timing?<select name="flex"><option value="0">I need the listed window</option><option value="1">I can flex 1 week</option><option value="2">I can flex 2 weeks</option><option value="4">Anytime this season</option></select><small>Flexible homes help pros build tighter routes' + (h.flex ? ", and get the flex discount" : "") + '.</small></label><label>Notes for the pro <small>(optional)</small><input name="notes" maxlength="200" placeholder="Two-story, side gate, dog in yard"></label><button class="btn primary" type="submit">Join · free</button><p class="src">Joining is free. You only pay if you approve the winning price.</p></form>';
-        else if (mine && h.status === "forming") act = '<div class="item"><b class="note-ok">You\'re in.</b><p class="muted">Share the link with neighbors. Bidding opens on its own at ' + h.threshold + ' homes.</p><div class="actions"><button class="btn primary" id="share" type="button">Share with neighbors</button><button class="btn" id="leave" type="button">Leave bundle</button>' + (!LIVE ? '<button class="btn" id="nb" type="button">Demo: add a neighbor</button>' : "") + "</div></div>";
-        else if (mine && h.status === "bidding") act = '<div class="item"><b class="note-ok">You\'re in. Bidding is open.</b><p class="muted">Bids close in <span class="countdown">' + timeLeft(h.bid_closes_at) + "</span>. The best qualified bid wins, then you approve the price.</p>" + (!LIVE ? '<p class="src">Demo: use "Skip 49h" in the yellow bar to close bidding now.</p>' : "") + "</div>";
+        else if (mine && h.status === "forming") act = '<div class="item"><b class="note-ok">You\'re in.</b><p class="muted">Share the link with neighbors. Bidding opens on its own at ' + num(h.threshold) + ' homes.</p><div class="actions"><button class="btn primary" id="share" type="button">Share with neighbors</button><button class="btn" id="leave" type="button">Leave bundle</button>' + (!LIVE ? '<button class="btn" id="nb" type="button">Preview: add a sample neighbor</button>' : "") + "</div></div>";
+        else if (mine && h.status === "bidding") act = '<div class="item"><b class="note-ok">You\'re in. Bidding is open.</b><p class="muted">Bids close in <span class="countdown">' + timeLeft(h.bid_closes_at) + "</span>. The best qualified bid wins, then you approve the price.</p>" + (TOOLS ? '<p class="src">Tester tools: use "Skip 49h" in the yellow bar to close bidding now.</p>' : "") + "</div>";
         else if (mine && h.status === "awarded" && !mine.approved) act = '<div class="item"><h3>Approve ' + money2(h.best_price) + '/home</h3><p class="muted">' + esc(wb ? wb.business_name : "The winning pro") + " won your bundle. Approve to lock your spot. Your card is held, not charged, until your home is done.</p><button class=\"btn primary\" id=\"approve\" type=\"button\">Approve & hold my spot</button></div>";
-        else if (mine && h.status === "awarded") act = '<div class="item"><b class="note-ok">Approved.</b><p class="muted">' + h.approvals + " of " + h.member_count + " homes approved. The route locks when everyone approves or the window closes.</p></div>";
+        else if (mine && h.status === "awarded") act = '<div class="item"><b class="note-ok">Approved.</b><p class="muted">' + num(h.approvals) + " of " + num(h.member_count) + " homes approved. The route locks when everyone approves or the window closes.</p></div>";
         else if (mine && (h.status === "scheduled" || h.status === "in_progress")) act = '<div class="item"><b class="note-ok">' + (h.status === "scheduled" ? "You're on the route for " + fmtDate(h.scheduled_for) + "." : "The crew is on your street today.") + "</b><p class=\"muted\">We'll text you when they're done.</p></div>";
-        else if (mine && h.status === "completed") act = d.myReview ? '<div class="item"><b>Thanks for rating.</b> <span class="stars">' + "★".repeat(d.myReview.stars) + "</span></div>" : '<form id="rate-f" class="form"><h3>How did the crew do?</h3><div class="star-pick" id="sp">' + [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" data-s="' + n + '" aria-label="' + n + ' stars">★</button>'; }).join("") + '</div><label>Short review<textarea name="body" rows="3" maxlength="600" placeholder="On time, clean work, fair price"></textarea></label><button class="btn primary" type="submit">Post rating</button></form>';
-        if (isPro && h.status === "bidding" && !h.is_example) act += '<div class="item mt"><b>Pros:</b> this bundle is open for bids. <a class="btn small primary" href="/pros/dashboard/?bid=' + h.id + '">Bid on this route</a></div>';
+        else if (mine && h.status === "completed") act = d.myReview ? '<div class="item"><b>Thanks for rating.</b> <span class="stars">' + "★".repeat(Math.max(1, Math.min(5, Math.round(num(d.myReview.stars))))) + "</span></div>" : '<form id="rate-f" class="form"><h3>How did the crew do?</h3><div class="star-pick" id="sp">' + [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" data-s="' + n + '" aria-label="' + n + ' stars">★</button>'; }).join("") + '</div><label>Short review<textarea name="body" rows="3" maxlength="600" placeholder="On time, clean work, fair price"></textarea></label><button class="btn primary" type="submit">Post rating</button></form>';
+        if (isPro && h.status === "bidding" && !h.is_example) act += '<div class="item mt"><b>Pros:</b> this bundle is open for bids. <a class="btn small primary" href="/pros/dashboard/?bid=' + eu(h.id) + '">Bid on this route</a></div>';
         if (d.iAmWinner) act += '<div class="item mt"><b>You won this route.</b><div class="actions">' + (h.status === "scheduled" ? '<button class="btn primary" id="start-r" type="button">Start route</button>' : "") + (h.status === "in_progress" ? '<button class="btn primary" id="done-r" type="button">Mark route complete</button>' : "") + '<a class="btn" href="/pros/dashboard/#routes">Route stops</a></div></div>';
 
         var bidRows = d.bids.length ? '<div class="scroll-x"><table><thead><tr><th>Pro</th><th class="mono">Per home</th><th>Date</th><th>Notes</th></tr></thead><tbody>' + d.bids.map(function (b, i) {
-          return '<tr class="' + ((h.status === "bidding" && i === 0 && b.status === "active") || b.status === "won" ? "best" : "") + '"><td><b>' + esc(b.business_name || "Verified pro") + '</b><br><span class="src">' + (b.verified ? "Verified · " : "") + (b.rating ? "★ " + b.rating + " · " : "") + (b.jobs_done || 0) + " bundles" + (b.status === "won" ? " · <b>Winner</b>" : b.status === "lost" ? " · not selected" : "") + '</span></td><td class="mono">' + money2(b.effective) + (h.flex && b.flex_discount_pct ? '<br><span class="src">incl. ' + b.flex_discount_pct + "% flex</span>" : "") + "</td><td>" + fmtDate(b.schedule_date) + "</td><td>" + esc(b.message || "") + "</td></tr>";
+          return '<tr class="' + ((h.status === "bidding" && i === 0 && b.status === "active") || b.status === "won" ? "best" : "") + '"><td><b>' + esc(b.business_name || "Verified pro") + '</b><br><span class="src">' + (b.verified ? "Verified · " : "") + (b.rating ? "★ " + num(b.rating) + " · " : "") + num(b.jobs_done) + " bundles" + (b.status === "won" ? " · <b>Winner</b>" : b.status === "lost" ? " · not selected" : "") + '</span></td><td class="mono">' + money2(b.effective) + (h.flex && b.flex_discount_pct ? '<br><span class="src">incl. ' + num(b.flex_discount_pct) + "% flex</span>" : "") + "</td><td>" + fmtDate(b.schedule_date) + "</td><td>" + esc(b.message || "") + "</td></tr>";
         }).join("") + "</tbody></table></div>" : '<p class="muted">' + (h.status === "forming" ? "Bids open when the bundle fills." : "No bids yet.") + "</p>";
         var evLabel = { created: "Bundle started", joined: "A home joined", left: "A home left", bidding_opened: "Bundle filled. Bidding opened", bid_placed: "New bid", bidding_extended: "Bidding extended 24h", awarded: "Winner picked", approved: "A home approved", scheduled: "Route scheduled", started: "Crew started", completed: "Route complete", rated: "Rated", expired: "Expired" };
-        var evs = d.events.slice(-12).reverse().map(function (e) { return '<div class="stop" style="grid-template-columns:1fr auto"><span>' + esc(evLabel[e.kind] || e.kind) + (e.payload && e.payload.price ? " · " + money(e.payload.price) + "/home" : "") + (e.payload && e.payload.count ? " · " + e.payload.count + " homes" : "") + '</span><span class="src">' + fmtDateTime(e.created_at) + "</span></div>"; }).join("");
-        var save = h.best_price && h.est_solo_price ? Math.round((1 - h.best_price / h.est_solo_price) * 100) : null;
+        var evs = d.events.slice(-12).reverse().map(function (e) { return '<div class="stop u-cols-1a"><span>' + esc(evLabel[e.kind] || e.kind) + (e.payload && e.payload.price ? " · " + money(e.payload.price) + "/home" : "") + (e.payload && e.payload.count ? " · " + num(e.payload.count) + " homes" : "") + '</span><span class="src">' + fmtDateTime(e.created_at) + "</span></div>"; }).join("");
+        var save = h.is_example && h.best_price && h.est_solo_price ? Math.round((1 - h.best_price / h.est_solo_price) * 100) : null;
 
-        root.innerHTML = '<p class="crumbs"><a href="/">Home</a> / <a href="/bundles/">Bundles</a> / ' + esc(h.code || "") + '</p><div class="meta" style="display:flex;gap:6px;flex-wrap:wrap">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.flex ? '<span class="chip">Flex timing</span>' : "") + '<span class="chip">Code ' + esc(h.code || "") + '</span></div><h1 style="margin-top:12px;font-size:clamp(2rem,5vw,3.2rem)">' + esc(h.label) + '</h1><p class="sub muted" style="margin-top:8px">' + esc(h.street_area || "Neighborhood") + " · " + esc(h.zip) + "</p>" +
-          '<div class="detail mt2"><div class="list"><div class="item">' + meter(h.member_count, h.threshold) + '<div class="row"><b class="mono">' + (h.member_count >= h.threshold ? h.member_count + " homes in" : h.member_count + " of " + h.threshold + " homes") + '</b><span class="muted">' + (h.status === "forming" ? Math.max(0, h.threshold - h.member_count) + " more to open bidding" : h.status === "bidding" ? "Bids close in " + timeLeft(h.bid_closes_at) : STATUS[h.status].label) + "</span></div></div>" + act +
-          '<div class="item"><h3>Bids</h3>' + bidRows + '</div></div><aside class="list"><div class="item"><h3>The numbers</h3><dl class="kv"><dt>Solo price, typical</dt><dd>' + money(h.est_solo_price) + "</dd><dt>" + (h.status === "bidding" ? "Best bid now" : "Bundle price") + "</dt><dd>" + (h.best_price ? money2(h.best_price) : "—") + "</dd><dt>You save</dt><dd>" + (save != null ? save + "%" : "—") + "</dd><dt>Window</dt><dd>" + (h.window_start || h.window_end ? fmtDate(h.window_start) + " – " + fmtDate(h.window_end) : "Flexible") + "</dd><dt>Max homes</dt><dd>" + h.max_homes + '</dd></dl></div><div class="item"><h3>Progress</h3><div class="timeline">' + tl + '</div></div><div class="item"><h3>Activity</h3>' + (evs || '<p class="muted">Nothing yet.</p>') + "</div></aside></div>";
+        root.innerHTML = '<p class="crumbs"><a href="/">Home</a> / <a href="/bundles/">Bundles</a> / ' + esc(h.code || "") + '</p><div class="meta u-flexwrap6">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.flex ? '<span class="chip">Flex timing</span>' : "") + '<span class="chip">Code ' + esc(h.code || "") + '</span></div><h1 class="u-mt12 u-h1bundle">' + esc(h.label) + '</h1><p class="sub muted u-mt8">' + esc(h.street_area || "Your street") + " · " + esc(h.zip) + "</p>" +
+          '<div class="detail mt2"><div class="list"><div class="item">' + meter(h.member_count, h.threshold) + '<div class="row"><b class="mono">' + (num(h.member_count) >= num(h.threshold) ? num(h.member_count) + " homes in" : num(h.member_count) + " of " + num(h.threshold) + " homes") + '</b><span class="muted">' + (h.status === "forming" ? Math.max(0, num(h.threshold) - num(h.member_count)) + " more to open bidding" : h.status === "bidding" ? "Bids close in " + timeLeft(h.bid_closes_at) : esc((STATUS[h.status] || { label: h.status }).label)) + "</span></div></div>" + act +
+          '<div class="item"><h3>Bids</h3>' + bidRows + '</div></div><aside class="list"><div class="item"><h3>The numbers</h3><dl class="kv">' + (h.is_example ? "<dt>Example solo quote</dt><dd>" + money(h.est_solo_price) + "</dd>" : "") + "<dt>" + (h.status === "bidding" ? "Best bid now" : "Bundle price") + "</dt><dd>" + (h.best_price ? money2(h.best_price) : "—") + "</dd>" + (h.is_example ? "<dt>Example difference</dt><dd>" + (save != null ? save + "% below the example quote" : "—") + "</dd>" : "") + "<dt>Window</dt><dd>" + (h.window_start || h.window_end ? fmtDate(h.window_start) + " – " + fmtDate(h.window_end) : "Flexible") + "</dd><dt>Max homes</dt><dd>" + num(h.max_homes) + '</dd></dl></div><div class="item"><h3>Progress</h3><div class="timeline">' + tl + '</div></div><div class="item"><h3>Activity</h3>' + (evs || '<p class="muted">Nothing yet.</p>') + "</div></aside></div>";
 
         var jf = $("#join-f"); if (jf) jf.onsubmit = function (e) { e.preventDefault(); requireSignIn("home", "Joining is free. We'll only share your first name and street with the bundle.").then(function () { return API.joinHerd(h.id, jf.flex.value, jf.notes.value); }).then(function () { toast("You're in the bundle."); refreshSession(); draw(); }).catch(function (er) { if (String(errMsg(er)).indexOf("Check your email") < 0) fail(er); }); };
-        var sh = $("#share"); if (sh) sh.onclick = function () { var url = location.origin + "/bundle/?id=" + h.id, txt = "I started a " + h.label.toLowerCase() + " bundle for our street. If " + h.threshold + " homes join, local pros bid and we all pay less: " + url; if (navigator.share) navigator.share({ title: "Join our bundle", text: txt, url: url }).catch(function () {}); else (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { toast("Invite copied. Paste it in your neighborhood group or text thread."); }, function () { toast(url); }); };
+        var sh = $("#share"); if (sh) sh.onclick = function () { var url = location.origin + "/bundle/?id=" + eu(h.id), txt = "I started a " + h.label.toLowerCase() + " bundle for our street. If " + h.threshold + " homes join, local pros bid and we all pay less: " + url; if (navigator.share) navigator.share({ title: "Join our bundle", text: txt, url: url }).catch(function () {}); else (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { toast("Invite copied. Paste it in your neighborhood group or text thread."); }, function () { toast(url); }); };
         var lv = $("#leave"); if (lv) lv.onclick = function () { API.leaveHerd(h.id).then(function () { toast("You left the bundle."); draw(); }).catch(fail); };
         var nb = $("#nb"); if (nb) nb.onclick = function () { API.demoNeighbor(h.id).then(function (x) { toast(x.status === "bidding" ? "Bundle filled. Bidding opened on its own." : "A neighbor joined."); draw(); }).catch(fail); };
         var ap = $("#approve"); if (ap) ap.onclick = function () { ap.disabled = true; API.approveAward(h.id).then(function () { toast("Approved. Your spot is locked."); draw(); refreshSession(); }).catch(function (e) { ap.disabled = false; fail(e); }); };
@@ -595,54 +655,64 @@
   };
 
   pages.start = function () {
-    var st = { step: 1, category: qs("category") || "", zip: qs("zip") || "", street_area: "", threshold: "", window_start: "", window_end: "", flex: true, notes: "" };
+    var st = { step: 1, category: qs("service") || qs("category") || "", zip: qs("zip") || "", street_area: "", threshold: "", window_start: "", window_end: "", flex: true, notes: "" };
     var root = $("#wiz");
     function cat() { return CATS.filter(function (c) { return c.slug === st.category; })[0]; }
     function draw() {
       var head = '<div class="wiz-steps">' + ["Service", "Where", "When", "Review"].map(function (s, i) { return '<span class="' + (i + 1 === st.step ? "on" : "") + '">' + (i + 1) + ". " + s + "</span>"; }).join("") + "</div>";
       var body = "";
-      if (st.step === 1) body = '<h2>What does your street need?</h2><div class="cat-grid mt">' + CATS.map(function (c) { return '<button type="button" data-c="' + c.slug + '" aria-pressed="' + (c.slug === st.category) + '">' + esc(c.label) + "<small>Solo ~" + money(c.est_solo_price) + "</small></button>"; }).join("") + '</div><div class="actions mt"><button class="btn primary" data-next type="button">Next</button></div>';
+      if (st.step === 1) body = '<h2>What does your street need?</h2><div class="cat-grid mt">' + CATS.map(function (c) { return '<button type="button" data-c="' + esc(c.slug) + '" aria-pressed="' + (c.slug === st.category) + '">' + esc(c.label) + "</button>"; }).join("") + '</div><p class="w-err mt" id="w-err" role="alert"></p><div class="actions mt"><button class="btn primary" data-next type="button">Next</button></div>';
       if (st.step === 2) body = '<h2>Where is the bundle?</h2><div class="form mt"><div class="two"><label>ZIP code<input id="w-zip" inputmode="numeric" maxlength="5" value="' + esc(st.zip) + '" placeholder="80204" required></label><label>Street or area name<input id="w-area" maxlength="80" value="' + esc(st.street_area) + '" placeholder="Maple St and nearby"></label></div><label>Homes needed to open bidding<input id="w-th" type="number" min="3" max="25" value="' + esc(st.threshold || (cat() ? cat().default_threshold : 6)) + '"><small>Most bundles use 5–8. Smaller fills faster, bigger gets better prices.</small></label></div><div class="actions mt"><button class="btn" data-back type="button">Back</button><button class="btn primary" data-next type="button">Next</button></div>';
-      if (st.step === 3) body = '<h2>When works?</h2><div class="form mt"><div class="two"><label>Earliest date<input id="w-ws" type="date" value="' + esc(st.window_start) + '"></label><label>Latest date<input id="w-we" type="date" value="' + esc(st.window_end) + '"></label></div><label style="grid-template-columns:auto 1fr;align-items:center"><input id="w-flex" type="checkbox" style="width:22px;min-height:22px" ' + (st.flex ? "checked" : "") + '> Flexible timing bundle <small>Pros can offer a lower price for homes that let them pick the day.</small></label><label>Notes for pros <small>(optional)</small><input id="w-notes" maxlength="200" value="' + esc(st.notes) + '" placeholder="Mostly two-story homes, 1990s builds"></label></div><div class="actions mt"><button class="btn" data-back type="button">Back</button><button class="btn primary" data-next type="button">Review</button></div>';
-      if (st.step === 4) { var c = cat(); body = '<h2>Look good?</h2><div class="item mt"><dl class="kv"><dt>Service</dt><dd>' + esc(c ? c.label : "") + "</dd><dt>Where</dt><dd>" + esc(st.street_area || "My street") + " · " + esc(st.zip) + "</dd><dt>Opens bidding at</dt><dd>" + esc(st.threshold) + " homes</dd><dt>Window</dt><dd>" + (st.window_start ? fmtDate(st.window_start) : "Flexible") + " – " + (st.window_end ? fmtDate(st.window_end) : "Flexible") + "</dd><dt>Flex timing</dt><dd>" + (st.flex ? "Yes" : "No") + '</dd><dt>Solo price, typical</dt><dd>' + money(c ? c.est_solo_price : 0) + '</dd></dl></div><p class="src mt">You join first. The bundle stays open 21 days. If it fills, bidding opens on its own for ' + (CFG.BID_WINDOW_HOURS || 48) + ' hours.</p><div class="actions mt"><button class="btn" data-back type="button">Back</button><button class="btn primary" id="w-go" type="button">Start my bundle</button></div>'; }
+      if (st.step === 3) body = '<h2>When works?</h2><div class="form mt"><div class="two"><label>Earliest date<input id="w-ws" type="date" value="' + esc(st.window_start) + '"></label><label>Latest date<input id="w-we" type="date" value="' + esc(st.window_end) + '"></label></div><label class="u-inline-check"><input id="w-flex" class="u-chk22" type="checkbox" ' + (st.flex ? "checked" : "") + '> Flexible timing bundle <small>Pros can offer a lower price for homes that let them pick the day.</small></label><label>Notes for pros <small>(optional)</small><input id="w-notes" maxlength="200" value="' + esc(st.notes) + '" placeholder="Mostly two-story homes, 1990s builds"></label></div><div class="actions mt"><button class="btn" data-back type="button">Back</button><button class="btn primary" data-next type="button">Review</button></div>';
+      if (st.step === 4) { var c = cat(); body = '<h2>Look good?</h2><div class="item mt"><dl class="kv"><dt>Service</dt><dd>' + esc(c ? c.label : "") + "</dd><dt>Where</dt><dd>" + esc(st.street_area || "Your street") + " · " + esc(st.zip) + "</dd><dt>Opens bidding at</dt><dd>" + esc(st.threshold) + " homes</dd><dt>Window</dt><dd>" + (st.window_start ? fmtDate(st.window_start) : "Flexible") + " – " + (st.window_end ? fmtDate(st.window_end) : "Flexible") + "</dd><dt>Flex timing</dt><dd>" + (st.flex ? "Yes" : "No") + '</dd></dl></div><p class="src mt">You join first. The bundle stays open 21 days. If it fills, bidding opens on its own for ' + (CFG.BID_WINDOW_HOURS || 48) + ' hours.</p><div class="actions mt"><button class="btn" data-back type="button">Back</button><button class="btn primary" id="w-go" type="button">Start my bundle</button></div>'; }
       root.innerHTML = head + body;
     }
     root.addEventListener("click", function (e) {
       var c = e.target.closest("[data-c]"); if (c) { st.category = c.getAttribute("data-c"); var cc = cat(); if (!st.threshold && cc) st.threshold = cc.default_threshold; draw(); return; }
       if (e.target.hasAttribute("data-back")) { st.step--; draw(); return; }
       if (e.target.hasAttribute("data-next")) {
-        if (st.step === 1 && !st.category) return toast("Pick a service.", true);
+        if (st.step === 1 && !st.category) { var we = $("#w-err"); if (we) we.textContent = "Pick a service."; return toast("Pick a service.", true); }
         if (st.step === 2) { st.zip = $("#w-zip").value.trim(); st.street_area = $("#w-area").value.trim(); st.threshold = $("#w-th").value; if (!zipOk(st.zip)) return toast("Enter a 5-digit ZIP code.", true); if (!(st.threshold >= 3 && st.threshold <= 25)) return toast("Pick 3 to 25 homes.", true); }
         if (st.step === 3) { st.window_start = $("#w-ws").value; st.window_end = $("#w-we").value; st.flex = $("#w-flex").checked; st.notes = $("#w-notes").value.trim(); if (st.window_start && st.window_end && st.window_end < st.window_start) return toast("Latest date must be after the earliest.", true); }
         st.step++; draw(); return;
       }
       if (e.target.id === "w-go") {
         e.target.disabled = true;
-        requireSignIn("home", "You'll be the first home in the bundle. We only share your first name and street with neighbors.").then(function () { return API.createHerd(st); }).then(function (h) { location.href = "/bundle/?id=" + encodeURIComponent(h.id); }).catch(function (er) { e.target.disabled = false; if (String(errMsg(er)).indexOf("Check your email") < 0) fail(er); });
+        requireSignIn("home", "You'll be the first home in the bundle. We only share your first name and street with neighbors.").then(function () { return API.createHerd(st); }).then(function (h) { if (LIVE) { location.href = "/bundle/?id=" + encodeURIComponent(h.id); return; } previewDone(h); }).catch(function (er) { e.target.disabled = false; if (String(errMsg(er)).indexOf("Check your email") < 0) fail(er); });
       }
     });
+    /* preview mode: the bundle is saved on this device only, so offer the founding list right away */
+    function previewDone(h) {
+      var c = cat();
+      root.innerHTML = '<div class="notice"><b>Your preview bundle is saved on this device.</b> Nobody else can see it yet, and no one has been contacted. <a href="/bundle/?id=' + eu(h.id) + '">Open the preview</a></div><p class="mt"><b>Want it to be real?</b> Add your details below and we\'ll call you to set it up on your street.</p><p class="mt"><a class="btn primary" href="#founding">Make it real on my street</a></p>';
+      var lf = $("#founding form[data-lead]");
+      prefill(lf, { zip: st.zip, service: c ? c.label : "", homes: st.threshold ? String(st.threshold) : "", message: [st.street_area ? "Area: " + st.street_area : "", st.notes].filter(Boolean).join(". ") });
+      var sec = $("#founding"); if (sec) { sec.scrollIntoView({ behavior: "smooth", block: "start" }); var n = lf && lf.elements.name; if (n) setTimeout(function () { n.focus({ preventScroll: true }); }, 400); }
+    }
+    var lf0 = $("#founding form[data-lead]"), c0 = cat();
+    prefill(lf0, { zip: zipOk(st.zip) ? st.zip : "", service: c0 ? c0.label : "" });
     draw();
   };
 
   pages.account = function () {
     var root = $("#acct-root");
     function draw() {
-      if (!ME) { root.innerHTML = '<div class="split"><div class="form"><h2>Sign in</h2><p class="muted">' + (LIVE ? "We'll email you a one-tap sign-in link." : "Demo mode: pick a role in the yellow bar or continue below.") + '</p><button class="btn primary" id="si-btn" type="button">Sign in or create account</button></div><div class="item"><h3>Are you a pro?</h3><p class="muted">Bid on whole streets of work in your service area.</p><a class="btn" href="/pros/join/">Apply as a pro</a></div></div>'; $("#si-btn").onclick = function () { requireSignIn("home").then(draw).catch(function () {}); }; return; }
+      if (!ME) { root.innerHTML = '<div class="split"><div class="form"><h2>Sign in</h2><p class="muted">' + (LIVE ? "We'll email you a one-tap sign-in link." : "Preview: continue below. Anything you do here stays on this device.") + '</p><button class="btn primary" id="si-btn" type="button">Sign in or create account</button></div><div class="item"><h3>Are you a pro?</h3><p class="muted">Bid on whole streets of work in your service area.</p><a class="btn" href="/pros/join/">Apply as a pro</a></div></div>'; $("#si-btn").onclick = function () { requireSignIn("home").then(draw).catch(function () {}); }; return; }
       root.innerHTML = '<div class="tabs" role="tablist"><button role="tab" data-t="bundles">My bundles</button><button role="tab" data-t="alerts">Alerts</button><button role="tab" data-t="agents">AI assistant</button><button role="tab" data-t="profile">Profile</button></div><div class="panel" data-p="bundles"></div><div class="panel" data-p="alerts" hidden></div><div class="panel" data-p="agents" hidden></div><div class="panel" data-p="profile" hidden></div>';
       function tab(t) { $$(".tabs button", root).forEach(function (b) { b.setAttribute("aria-selected", b.getAttribute("data-t") === t); }); $$(".panel", root).forEach(function (p) { p.hidden = p.getAttribute("data-p") !== t; }); }
       $(".tabs", root).onclick = function (e) { var t = e.target.getAttribute("data-t"); if (t) { history.replaceState(null, "", "#" + t); tab(t); } };
       tab((location.hash || "#bundles").slice(1) || "bundles");
       API.myHerds().then(function (hs) { $('[data-p="bundles"]').innerHTML = (hs.length ? '<div class="bundle-list">' + hs.map(herdCard).join("") + "</div>" : '<div class="empty"><p>You\'re not in any bundles yet.</p><p class="mt"><a class="btn primary" href="/start/">Start a bundle</a> <a class="btn" href="/bundles/">Find one</a></p></div>'); }).catch(fail);
-      API.notifications().then(function (ns) { $('[data-p="alerts"]').innerHTML = '<div class="actions" style="margin-bottom:12px"><button class="btn small" id="mr" type="button">Mark all read</button></div><div class="list">' + (ns.map(function (n) { return '<div class="item ' + (n.read ? "" : "unread") + '"><div class="row"><b>' + esc(n.title) + '</b><span class="src">' + fmtDateTime(n.created_at) + '</span></div><p class="muted">' + esc(n.body) + "</p>" + (n.herd_id ? '<a class="btn small" href="/bundle/?id=' + n.herd_id + '">Open bundle</a>' : "") + "</div>"; }).join("") || '<p class="muted">No alerts yet. We\'ll tell you when your bundle fills, bids come in, and your crew is on the way.</p>') + "</div>"; var mr = $("#mr"); if (mr) mr.onclick = function () { API.markRead().then(function () { draw(); refreshSession(); }); }; }).catch(fail);
+      API.notifications().then(function (ns) { $('[data-p="alerts"]').innerHTML = '<div class="actions u-mb12"><button class="btn small" id="mr" type="button">Mark all read</button></div><div class="list">' + (ns.map(function (n) { return '<div class="item ' + (n.read ? "" : "unread") + '"><div class="row"><b>' + esc(n.title) + '</b><span class="src">' + fmtDateTime(n.created_at) + '</span></div><p class="muted">' + esc(n.body) + "</p>" + (n.herd_id ? '<a class="btn small" href="/bundle/?id=' + eu(n.herd_id) + '">Open bundle</a>' : "") + "</div>"; }).join("") || '<p class="muted">No alerts yet. We\'ll tell you when your bundle fills, bids come in, and your crew is on the way.</p>') + "</div>"; var mr = $("#mr"); if (mr) mr.onclick = function () { API.markRead().then(function () { draw(); refreshSession(); }); }; }).catch(fail);
       Promise.all([API.agentKeys(), API.agentRequests()]).then(function (a) {
         var keys = a[0], reqs = a[1];
-        $('[data-p="agents"]').innerHTML = '<div class="split"><div class="item"><h3>Let your AI assistant find bundles</h3><p class="muted">Create a key for an assistant you trust. It can read open bundles and <b>ask</b> to join one for you. Nothing happens until you approve it here.</p><form id="ak" class="actions mt"><input name="label" placeholder="Assistant name" style="flex:1 1 180px" maxlength="40"><button class="btn primary" type="submit">Create key</button></form><div id="ak-out"></div><div class="list mt">' + keys.map(function (k) { return '<div class="item"><div class="row"><b>' + esc(k.label) + '</b><span class="src">' + fmtDate(k.created_at) + "</span></div></div>"; }).join("") + '</div><p class="src mt">Developers: see the <a href="/agents/">Bundle Protocol</a>.</p></div><div class="item"><h3>Requests from your assistant</h3><div class="list">' +
-          (reqs.map(function (r) { return '<div class="item"><div class="row"><b>' + esc(r.herd ? r.herd.label + " · " + r.herd.zip : "Bundle") + '</b><span class="badge ' + (r.status === "approved" ? "ok" : r.status === "declined" ? "bad" : "warn") + '">' + esc(r.status) + "</span></div>" + (r.status === "pending" ? '<div class="actions"><button class="btn small primary" data-ar="' + r.id + '" data-ok="1" type="button">Approve & join</button><button class="btn small" data-ar="' + r.id + '" data-ok="0" type="button">Decline</button></div>' : "") + "</div>"; }).join("") || '<p class="muted">No requests yet.</p>') + "</div>" + (!LIVE ? '<button class="btn small mt" id="sim-ar" type="button">Demo: have an assistant request a bundle</button>' : "") + "</div></div>";
+        $('[data-p="agents"]').innerHTML = '<div class="split"><div class="item"><h3>Let your AI assistant find bundles</h3><p class="muted">Create a key for an assistant you trust. It can read open bundles and <b>ask</b> to join one for you. Nothing happens until you approve it here.</p><form id="ak" class="actions mt"><input name="label" class="u-flex180" placeholder="Assistant name" maxlength="40"><button class="btn primary" type="submit">Create key</button></form><div id="ak-out"></div><div class="list mt">' + keys.map(function (k) { return '<div class="item"><div class="row"><b>' + esc(k.label) + '</b><span class="src">' + fmtDate(k.created_at) + "</span></div></div>"; }).join("") + '</div><p class="src mt">Developers: see the <a href="/agents/">Bundle Protocol</a>.</p></div><div class="item"><h3>Requests from your assistant</h3><div class="list">' +
+          (reqs.map(function (r) { return '<div class="item"><div class="row"><b>' + esc(r.herd ? r.herd.label + " · " + r.herd.zip : "Bundle") + '</b><span class="badge ' + (r.status === "approved" ? "ok" : r.status === "declined" ? "bad" : "warn") + '">' + esc(r.status) + "</span></div>" + (r.status === "pending" ? '<div class="actions"><button class="btn small primary" data-ar="' + esc(r.id) + '" data-ok="1" type="button">Approve & join</button><button class="btn small" data-ar="' + esc(r.id) + '" data-ok="0" type="button">Decline</button></div>' : "") + "</div>"; }).join("") || '<p class="muted">No requests yet.</p>') + "</div>" + (!LIVE ? '<button class="btn small mt" id="sim-ar" type="button">Preview: have a sample assistant request a bundle</button>' : "") + "</div></div>";
         $("#ak").onsubmit = function (e) { e.preventDefault(); API.createAgentKey(e.target.label.value).then(function (raw) { modal('<h3>Your assistant key</h3><p class="muted">Copy it now. It won\'t be shown again. Paste it into your assistant\'s settings.</p><pre id="ak-key">' + esc(raw) + '</pre><div class="actions"><button class="btn primary" id="ak-copy" type="button">Copy key</button><button class="btn" data-close type="button">Done</button></div>', function (m) { $("#ak-copy", m).onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(raw) : Promise.reject()).then(function () { toast("Key copied."); }, function () { toast("Select the key and copy it."); }); }; }); }).catch(fail); };
         $$("[data-ar]").forEach(function (b) { b.onclick = function () { API.respondAgentRequest(b.getAttribute("data-ar"), b.getAttribute("data-ok") === "1").then(function () { toast("Done."); draw(); }).catch(fail); }; });
         var sim = $("#sim-ar"); if (sim) sim.onclick = function () { API.demoAgentRequest().then(function () { toast("Your assistant asked to join a bundle."); draw(); }).catch(fail); };
       }).catch(fail);
-      $('[data-p="profile"]').innerHTML = '<form id="pf" class="form" style="max-width:560px"><div class="two"><label>First name<input name="first_name" value="' + esc(ME.first_name || "") + '" placeholder="Your first name"></label><label>Mobile for texts<input name="phone" type="tel" value="' + esc(ME.phone || "") + '" placeholder="(555) 555-5555"></label></div><div class="two"><label>Street <small>(shared with your bundle)</small><input name="street" value="' + esc(ME.street || "") + '" placeholder="Maple St"></label><label>ZIP<input name="zip" inputmode="numeric" maxlength="5" value="' + esc(ME.zip || "") + '" placeholder="80204"></label></div><p class="src">Your full address goes only to the winning pro, after you approve a price.</p><div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" id="so" type="button">Sign out</button></div></form>';
+      $('[data-p="profile"]').innerHTML = '<form id="pf" class="form u-mw560"><div class="two"><label>First name<input name="first_name" value="' + esc(ME.first_name || "") + '" placeholder="Your first name"></label><label>Mobile for texts<input name="phone" type="tel" value="' + esc(ME.phone || "") + '" placeholder="(555) 555-5555"></label></div><div class="two"><label>Street <small>(shared with your bundle)</small><input name="street" value="' + esc(ME.street || "") + '" placeholder="Maple St"></label><label>ZIP<input name="zip" inputmode="numeric" maxlength="5" value="' + esc(ME.zip || "") + '" placeholder="80204"></label></div><p class="src">Your full address goes only to the winning pro, after you approve a price.</p><div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" id="so" type="button">Sign out</button></div></form>';
       $("#pf").onsubmit = function (e) { e.preventDefault(); var f = e.target; if (f.zip.value && !zipOk(f.zip.value)) return toast("Enter a 5-digit ZIP.", true); API.updateProfile({ first_name: f.first_name.value.trim(), phone: f.phone.value.trim(), street: f.street.value.trim(), zip: f.zip.value.trim() }).then(function () { toast("Saved."); refreshSession(); }).catch(fail); };
       $("#so").onclick = function () { API.signOut().then(refreshSession).then(draw); };
     }
@@ -651,7 +721,7 @@
 
   pages["pro-join"] = function () {
     var f = $("#pj"), box = $("#pj-trades");
-    box.innerHTML = CATS.map(function (c) { return '<label style="grid-template-columns:auto 1fr;align-items:center;font-weight:500"><input type="checkbox" name="trade" value="' + c.slug + '" style="width:20px;min-height:20px"> ' + esc(c.label) + "</label>"; }).join("");
+    box.innerHTML = CATS.map(function (c) { return '<label class="u-inline-check u-fw500"><input type="checkbox" name="trade" class="u-chk20" value="' + esc(c.slug) + '"> ' + esc(c.label) + "</label>"; }).join("");
     f.onsubmit = function (e) {
       e.preventDefault();
       var trades = $$('input[name="trade"]:checked', f).map(function (i) { return i.value; });
@@ -659,7 +729,14 @@
       if (!trades.length) return toast("Pick at least one service.", true);
       if (!zips.length || !zips.every(function (z) { return zipOk(z) || z === "*"; })) return toast("List 5-digit service ZIPs, separated by commas.", true);
       requireSignIn("pro", "We'll email you a link to finish your pro account.").then(function () { return API.becomePro({ business_name: f.biz.value.trim(), trades: trades, service_zips: zips, license_no: f.lic.value.trim() }); })
-        .then(function () { return refreshSession(); }).then(function () { location.href = "/pros/dashboard/"; }).catch(function (er) { if (String(errMsg(er)).indexOf("Check your email") < 0) fail(er); });
+        .then(function () { return refreshSession(); }).then(function () {
+          if (LIVE) { location.href = "/pros/dashboard/"; return; }
+          var done = $("#pj-preview"); if (!done) { done = document.createElement("div"); done.id = "pj-preview"; done.className = "notice mt"; f.parentNode.insertBefore(done, f.nextSibling); }
+          done.innerHTML = '<b>Your preview profile is saved on this device.</b> It has not been sent to us. <a href="/pros/dashboard/">Open the preview dashboard</a>, or send a real application below.';
+          var lf = $("#founding-pro form[data-lead]");
+          prefill(lf, { company: f.biz.value.trim(), service: trades.map(catLabel).join(", "), service_zips: zips.join(", "), license_no: f.lic.value.trim() });
+          var sec = $("#founding-pro"); if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        }).catch(function (er) { if (String(errMsg(er)).indexOf("Check your email") < 0) fail(er); });
     };
   };
 
@@ -670,15 +747,15 @@
       API.proBoard().then(function (b) {
         if (!b.pro) { root.innerHTML = '<div class="empty"><p><b>Set up your pro profile first.</b></p><p class="mt"><a class="btn primary" href="/pros/join/">Set up pro profile</a></p></div>'; return; }
         var p = b.pro, fee = CFG.PLATFORM_FEE_PCT || 8;
-        root.innerHTML = '<div class="grid g4"><div class="tile"><span class="num">' + b.open.length + '</span><span class="muted">Bundles open for bids</span></div><div class="tile"><span class="num">' + (b.filling || []).length + '</span><span class="muted">Filling in your area</span></div><div class="tile"><span class="num">' + b.routes.length + '</span><span class="muted">Routes won</span></div><div class="tile"><span class="num">' + (p.rating ? "★ " + p.rating : "New") + '</span><span class="muted">' + (p.jobs_done || 0) + " bundles done</span></div></div>" +
-          (p.verified ? "" : '<div class="notice mt"><b>Verification pending.</b> We check license and insurance before you can bid. You can still watch bundles fill.' + (!LIVE ? " (Demo: switch to Admin in the yellow bar and approve yourself.)" : "") + "</div>") +
+        root.innerHTML = '<div class="grid g4"><div class="tile"><span class="num">' + b.open.length + '</span><span class="muted">Bundles open for bids</span></div><div class="tile"><span class="num">' + (b.filling || []).length + '</span><span class="muted">Filling in your area</span></div><div class="tile"><span class="num">' + b.routes.length + '</span><span class="muted">Routes won</span></div><div class="tile"><span class="num">' + (p.rating ? "★ " + num(p.rating) : "New") + '</span><span class="muted">' + num(p.jobs_done) + " bundles done</span></div></div>" +
+          (p.verified ? "" : '<div class="notice mt"><b>Verification pending.</b> We check license and insurance before you can bid. You can still watch bundles fill.' + (TOOLS ? " (Tester tools: pick Admin in the yellow bar and approve yourself.)" : "") + "</div>") +
           (LIVE && !p.stripe_account_id ? '<div class="notice mt"><b>Get paid:</b> connect a payout account so captured payments reach you. <button class="btn small" id="connect" type="button">Connect payouts</button></div>' : "") +
           '<div class="tabs mt2" role="tablist"><button data-t="open">Open for bids</button><button data-t="filling">Filling</button><button data-t="bids">My bids</button><button data-t="routes">Routes</button><button data-t="profile">Profile</button></div>' +
-          '<div class="panel" data-p="open"><div class="bundle-list">' + (b.open.map(function (h) { return '<article class="hcard"><div class="meta">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.leading ? '<span class="chip live">You lead</span>' : h.my_bid ? '<span class="chip">Outbid</span>' : "") + '</div><h3><a href="/bundle/?id=' + h.id + '">' + esc(h.label) + '</a></h3><p class="muted">' + esc(h.street_area) + " · " + h.zip + '</p><div class="stats"><span>' + h.member_count + ' homes</span><span>Closes in ' + timeLeft(h.bid_closes_at) + '</span></div><div class="stats"><span>Best: ' + (h.best_price ? money2(h.best_price) : "no bids") + "</span><span>" + (h.my_bid ? "Yours: " + money2(h.my_bid) : "") + '</span></div><button class="btn small primary" data-bid="' + h.id + '" type="button"' + (p.verified && !h.is_example ? "" : " disabled") + ">" + (h.my_bid ? "Update bid" : "Bid on route") + "</button></article>"; }).join("") || '<div class="empty">No bundles are open for bids in your trades and ZIPs right now. You\'ll get an alert the moment one fills.</div>') + "</div></div>" +
+          '<div class="panel" data-p="open"><div class="bundle-list">' + (b.open.map(function (h) { return '<article class="hcard"><div class="meta">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.leading ? '<span class="chip live">You lead</span>' : h.my_bid ? '<span class="chip">Outbid</span>' : "") + '</div><h3><a href="/bundle/?id=' + eu(h.id) + '">' + esc(h.label) + '</a></h3><p class="muted">' + esc(h.street_area) + " · " + esc(h.zip) + '</p><div class="stats"><span>' + num(h.member_count) + ' homes</span><span>Closes in ' + timeLeft(h.bid_closes_at) + '</span></div><div class="stats"><span>Best: ' + (h.best_price ? money2(h.best_price) : "no bids") + "</span><span>" + (h.my_bid ? "Yours: " + money2(h.my_bid) : "") + '</span></div><button class="btn small primary" data-bid="' + esc(h.id) + '" type="button"' + (p.verified && !h.is_example ? "" : " disabled") + ">" + (h.my_bid ? "Update bid" : "Bid on route") + "</button></article>"; }).join("") || '<div class="empty">No bundles are open for bids in your trades and ZIPs right now. You\'ll get an alert the moment one fills.</div>') + "</div></div>" +
           '<div class="panel" data-p="filling" hidden><div class="bundle-list">' + ((b.filling || []).map(herdCard).join("") || '<div class="empty">Nothing filling in your area yet.</div>') + "</div></div>" +
-          '<div class="panel" data-p="bids" hidden><div class="list">' + (b.bids.map(function (x) { return '<div class="item"><div class="row"><b>' + esc(x.herd ? x.herd.label + " · " + x.herd.zip : "Bundle") + '</b><span class="badge ' + (x.status === "won" ? "ok" : x.status === "lost" ? "bad" : "warn") + '">' + esc(x.status) + "</span></div><div class=\"row\"><span class=\"mono\">" + money2(x.per_home_price) + "/home" + (x.flex_discount_pct ? " · " + x.flex_discount_pct + "% flex" : "") + '</span><span class="src">' + fmtDateTime(x.created_at) + '</span></div><div class="actions">' + (x.herd ? '<a class="btn small" href="/bundle/?id=' + x.herd_id + '">Open</a>' : "") + (x.status === "active" ? '<button class="btn small" data-wd="' + x.id + '" type="button">Withdraw</button>' : "") + "</div></div>"; }).join("") || '<p class="muted">No bids yet.</p>') + "</div></div>" +
-          '<div class="panel" data-p="routes" hidden><div class="list" id="routes">' + (b.routes.map(function (h) { return '<div class="item" data-route-id="' + h.id + '"><div class="row"><b>' + esc(h.label) + " · " + h.zip + "</b>" + chip(h.status) + '</div><p class="muted">' + h.member_count + " homes · " + money2(h.best_price) + "/home · gross " + money(h.best_price * h.member_count) + " · fee " + fee + "% · net " + money(h.best_price * h.member_count * (1 - fee / 100)) + '</p><div class="stops"></div><div class="actions">' + (h.status === "scheduled" ? '<button class="btn small primary" data-start="' + h.id + '" type="button">Start route</button>' : "") + (h.status === "in_progress" ? '<button class="btn small primary" data-done="' + h.id + '" type="button">Mark complete</button>' : "") + '<a class="btn small" href="/bundle/?id=' + h.id + '">Open bundle</a></div></div>'; }).join("") || '<p class="muted">Routes you win show up here with every stop.</p>') + "</div></div>" +
-          '<div class="panel" data-p="profile" hidden><div class="item"><dl class="kv"><dt>Business</dt><dd>' + esc(p.business_name) + "</dd><dt>Status</dt><dd>" + (p.verified ? '<span class="badge ok">Verified</span>' : '<span class="badge warn">Pending</span>') + "</dd><dt>Services</dt><dd>" + (p.trades || []).map(catLabel).join(", ") + "</dd><dt>Service ZIPs</dt><dd>" + esc((p.service_zips || []).join(", ")) + "</dd><dt>License</dt><dd>" + esc(p.license_no || "—") + '</dd></dl><p class="mt"><a class="btn small" href="/pros/join/">Edit profile</a></p></div></div>';
+          '<div class="panel" data-p="bids" hidden><div class="list">' + (b.bids.map(function (x) { return '<div class="item"><div class="row"><b>' + esc(x.herd ? x.herd.label + " · " + x.herd.zip : "Bundle") + '</b><span class="badge ' + (x.status === "won" ? "ok" : x.status === "lost" ? "bad" : "warn") + '">' + esc(x.status) + "</span></div><div class=\"row\"><span class=\"mono\">" + money2(x.per_home_price) + "/home" + (x.flex_discount_pct ? " · " + num(x.flex_discount_pct) + "% flex" : "") + '</span><span class="src">' + fmtDateTime(x.created_at) + '</span></div><div class="actions">' + (x.herd ? '<a class="btn small" href="/bundle/?id=' + eu(x.herd_id) + '">Open</a>' : "") + (x.status === "active" ? '<button class="btn small" data-wd="' + esc(x.id) + '" type="button">Withdraw</button>' : "") + "</div></div>"; }).join("") || '<p class="muted">No bids yet.</p>') + "</div></div>" +
+          '<div class="panel" data-p="routes" hidden><div class="list" id="routes">' + (b.routes.map(function (h) { return '<div class="item" data-route-id="' + esc(h.id) + '"><div class="row"><b>' + esc(h.label) + " · " + esc(h.zip) + "</b>" + chip(h.status) + '</div><p class="muted">' + num(h.member_count) + " homes · " + money2(h.best_price) + "/home · gross " + money(h.best_price * h.member_count) + " · fee " + fee + "% · net " + money(h.best_price * h.member_count * (1 - fee / 100)) + '</p><div class="stops"></div><div class="actions">' + (h.status === "scheduled" ? '<button class="btn small primary" data-start="' + esc(h.id) + '" type="button">Start route</button>' : "") + (h.status === "in_progress" ? '<button class="btn small primary" data-done="' + esc(h.id) + '" type="button">Mark complete</button>' : "") + '<a class="btn small" href="/bundle/?id=' + eu(h.id) + '">Open bundle</a></div></div>'; }).join("") || '<p class="muted">Routes you win show up here with every stop.</p>') + "</div></div>" +
+          '<div class="panel" data-p="profile" hidden><div class="item"><dl class="kv"><dt>Business</dt><dd>' + esc(p.business_name) + "</dd><dt>Status</dt><dd>" + (p.verified ? '<span class="badge ok">Verified</span>' : '<span class="badge warn">Pending</span>') + "</dd><dt>Services</dt><dd>" + esc((p.trades || []).map(catLabel).join(", ")) + "</dd><dt>Service ZIPs</dt><dd>" + esc((p.service_zips || []).join(", ")) + "</dd><dt>License</dt><dd>" + esc(p.license_no || "—") + '</dd></dl><p class="mt"><a class="btn small" href="/pros/join/">Edit profile</a></p></div></div>';
         function tab(t) { $$(".tabs button", root).forEach(function (x) { x.setAttribute("aria-selected", x.getAttribute("data-t") === t); }); $$(".panel", root).forEach(function (x) { x.hidden = x.getAttribute("data-p") !== t; }); }
         $(".tabs", root).onclick = function (e) { var t = e.target.getAttribute("data-t"); if (t) { history.replaceState(null, "", "#" + t); tab(t); } };
         tab((location.hash || "#open").slice(1) || "open");
@@ -686,7 +763,7 @@
         $$("[data-wd]", root).forEach(function (x) { x.onclick = function () { API.withdrawBid(x.getAttribute("data-wd")).then(function () { toast("Bid withdrawn."); draw(); }).catch(fail); }; });
         $$("[data-start]", root).forEach(function (x) { x.onclick = function () { API.startRoute(x.getAttribute("data-start")).then(function () { toast("Route started. Homes were texted."); draw(); }).catch(fail); }; });
         $$("[data-done]", root).forEach(function (x) { x.onclick = function () { API.completeRoute(x.getAttribute("data-done")).then(function () { toast("Route complete. Payments released."); draw(); }).catch(fail); }; });
-        $$("[data-route-id]", root).forEach(function (el) { var hid = el.getAttribute("data-route-id"); API.routeStops(hid).then(function (stops) { if (!stops || !stops.length) return; $(".stops", el).innerHTML = stops.map(function (s, i) { return '<div class="stop"><span class="n">' + (i + 1) + "</span><span><b>" + esc(s.first_name) + "</b> · " + esc(s.street) + " " + esc(s.zip) + (s.notes ? '<br><span class="src">' + esc(s.notes) + "</span>" : "") + '</span><span class="src">' + (s.flex_weeks ? "flex " + s.flex_weeks + "w" : "") + "</span></div>"; }).join(""); }).catch(function () {}); });
+        $$("[data-route-id]", root).forEach(function (el) { var hid = el.getAttribute("data-route-id"); API.routeStops(hid).then(function (stops) { if (!stops || !stops.length) return; $(".stops", el).innerHTML = stops.map(function (s, i) { return '<div class="stop"><span class="n">' + (i + 1) + "</span><span><b>" + esc(s.first_name) + "</b> · " + esc(s.street) + " " + esc(s.zip) + (s.notes ? '<br><span class="src">' + esc(s.notes) + "</span>" : "") + '</span><span class="src">' + (s.flex_weeks ? "flex " + num(s.flex_weeks) + "w" : "") + "</span></div>"; }).join(""); }).catch(function () {}); });
         var cn = $("#connect"); if (cn) cn.onclick = function () { API.proConnect().catch(fail); };
         var pre = qs("bid"); if (pre && b.open.some(function (h) { return h.id === pre; })) { history.replaceState(null, "", location.pathname); bidModal(pre); }
       }).catch(fail);
@@ -694,7 +771,7 @@
     function bidModal(hid) {
       API.getHerd(hid).then(function (d) {
         var h = d.herd, best = d.bids.filter(function (b) { return b.status === "active"; })[0];
-        modal('<h3>Bid on ' + esc(h.label) + '</h3><p class="muted">' + h.member_count + " homes · " + esc(h.street_area) + " " + h.zip + " · best now " + (best ? money2(best.effective) : "none") + '</p><form id="bf" class="list"><label>Price per home<input name="price" type="number" min="1" step="1" required placeholder="' + Math.round(h.est_solo_price * 0.75) + '"></label>' + (h.flex ? '<label>Flex-timing discount %<input name="flex" type="number" min="0" max="30" step="1" value="5"><small>For homes that let you choose the day.</small></label>' : '<input name="flex" type="hidden" value="0">') + '<label>Service date<input name="date" type="date" value="' + esc(h.window_start || "") + '"></label><label>Note to the bundle<input name="msg" maxlength="160" placeholder="Two crews, one pass per side of the street"></label><div class="calc-out"><span class="muted">Route revenue after ' + (CFG.PLATFORM_FEE_PCT || 8) + '% fee</span><span class="big" id="bf-net">—</span><span class="muted" id="bf-vs"></span></div><div class="actions"><button class="btn primary" type="submit">Place bid</button><button class="btn" data-close type="button">Cancel</button></div></form>', function (m, close) {
+        modal('<h3>Bid on ' + esc(h.label) + '</h3><p class="muted">' + num(h.member_count) + " homes · " + esc(h.street_area) + " " + esc(h.zip) + " · best now " + (best ? money2(best.effective) : "none") + '</p><form id="bf" class="list"><label>Price per home<input name="price" type="number" min="1" step="1" required placeholder="Per-home price"></label>' + (h.flex ? '<label>Flex-timing discount %<input name="flex" type="number" min="0" max="30" step="1" value="5"><small>For homes that let you choose the day.</small></label>' : '<input name="flex" type="hidden" value="0">') + '<label>Service date<input name="date" type="date" value="' + esc(h.window_start || "") + '"></label><label>Note to the bundle<input name="msg" maxlength="160" placeholder="Two crews, one pass per side of the street"></label><div class="calc-out"><span class="muted">Route revenue after ' + (CFG.PLATFORM_FEE_PCT || 8) + '% fee</span><span class="big" id="bf-net">—</span><span class="muted" id="bf-vs"></span></div><div class="actions"><button class="btn primary" type="submit">Place bid</button><button class="btn" data-close type="button">Cancel</button></div></form>', function (m, close) {
           var f = $("#bf", m);
           function calc() { var p = Number(f.price.value) || 0, e = effective(p, f.flex.value, h.flex), gross = e * h.member_count; $("#bf-net", m).textContent = money(gross * (1 - (CFG.PLATFORM_FEE_PCT || 8) / 100)); $("#bf-vs", m).textContent = p ? money2(e) + "/home effective · " + (best && e >= best.effective ? "not the lowest yet" : "would lead") : ""; }
           f.addEventListener("input", calc); calc();
@@ -708,10 +785,10 @@
   pages.admin = function () {
     var root = $("#admin-root");
     function draw() {
-      if (!ME || ME.role !== "admin") { root.innerHTML = '<div class="empty">Admins only.' + (!LIVE ? " In demo mode, pick Admin in the yellow bar." : "") + "</div>"; return; }
+      if (!ME || ME.role !== "admin") { root.innerHTML = '<div class="empty">Admins only.' + (TOOLS ? " Tester tools: pick Admin in the yellow bar." : "") + "</div>"; return; }
       Promise.all([API.adminPros(), API.adminHerds()]).then(function (a) {
-        root.innerHTML = '<h2>Pro verification</h2><div class="scroll-x mt"><table><thead><tr><th>Business</th><th>Services</th><th>License</th><th>Status</th><th></th></tr></thead><tbody>' + a[0].map(function (p) { return "<tr><td><b>" + esc(p.business_name) + "</b></td><td>" + (p.trades || []).length + "</td><td>" + esc(p.license_no || "—") + "</td><td>" + (p.verified ? '<span class="badge ok">Verified</span>' : '<span class="badge warn">Pending</span>') + '</td><td><button class="btn small" data-v="' + p.id + '" data-ok="' + (p.verified ? 0 : 1) + '" type="button">' + (p.verified ? "Pause" : "Verify") + "</button></td></tr>"; }).join("") + "</tbody></table></div>" +
-          '<h2 class="mt2">All bundles</h2><div class="scroll-x mt"><table><thead><tr><th>Bundle</th><th>ZIP</th><th>Homes</th><th>Status</th><th class="mono">Price</th><th></th></tr></thead><tbody>' + a[1].map(function (h) { return '<tr><td><a href="/bundle/?id=' + h.id + '">' + esc(h.label) + "</a>" + (h.is_example ? ' <span class="badge">example</span>' : "") + "</td><td>" + h.zip + "</td><td>" + h.member_count + "/" + h.threshold + "</td><td>" + chip(h.status) + '</td><td class="mono">' + (h.best_price ? money2(h.best_price) : "—") + "</td><td>" + (!LIVE && h.status === "bidding" ? '<button class="btn small" data-fc="' + h.id + '" type="button">Close bidding now</button>' : "") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+        root.innerHTML = '<h2>Pro verification</h2><div class="scroll-x mt"><table><thead><tr><th>Business</th><th>Services</th><th>License</th><th>Status</th><th></th></tr></thead><tbody>' + a[0].map(function (p) { return "<tr><td><b>" + esc(p.business_name) + "</b></td><td>" + (p.trades || []).length + "</td><td>" + esc(p.license_no || "—") + "</td><td>" + (p.verified ? '<span class="badge ok">Verified</span>' : '<span class="badge warn">Pending</span>') + '</td><td><button class="btn small" data-v="' + esc(p.id) + '" data-ok="' + (p.verified ? 0 : 1) + '" type="button">' + (p.verified ? "Pause" : "Verify") + "</button></td></tr>"; }).join("") + "</tbody></table></div>" +
+          '<h2 class="mt2">All bundles</h2><div class="scroll-x mt"><table><thead><tr><th>Bundle</th><th>ZIP</th><th>Homes</th><th>Status</th><th class="mono">Price</th><th></th></tr></thead><tbody>' + a[1].map(function (h) { return '<tr><td><a href="/bundle/?id=' + eu(h.id) + '">' + esc(h.label) + "</a>" + (h.is_example ? ' <span class="badge">example</span>' : "") + "</td><td>" + esc(h.zip) + "</td><td>" + num(h.member_count) + "/" + num(h.threshold) + "</td><td>" + chip(h.status) + '</td><td class="mono">' + (h.best_price ? money2(h.best_price) : "—") + "</td><td>" + (!LIVE && h.status === "bidding" ? '<button class="btn small" data-fc="' + esc(h.id) + '" type="button">Close bidding now</button>' : "") + "</td></tr>"; }).join("") + "</tbody></table></div>";
         $$("[data-v]", root).forEach(function (b) { b.onclick = function () { API.adminVerify(b.getAttribute("data-v"), b.getAttribute("data-ok") === "1").then(function () { toast("Updated."); draw(); }).catch(fail); }; });
         $$("[data-fc]", root).forEach(function (b) { b.onclick = function () { API.adminForceClose(b.getAttribute("data-fc")).then(function () { toast("Bidding closed. Winner picked."); draw(); }).catch(fail); }; });
       }).catch(fail);
@@ -721,11 +798,11 @@
 
   pages.forecast = function () {
     var f = $("#fc-form"), r = $("#fc-report"), out = $("#fc-out"), items = CATS.filter(function (c) { return ["water-heater", "roof-inspection", "hvac-tuneup", "tree-trimming", "pressure-washing", "chimney-sweep"].indexOf(c.slug) >= 0; });
-    $("#fc-item").innerHTML = items.map(function (c) { return '<option value="' + c.slug + '">' + esc(c.label.replace(" replacement", "").replace(" inspection", "")) + "</option>"; }).join("");
+    $("#fc-item").innerHTML = items.map(function (c) { return '<option value="' + esc(c.slug) + '">' + esc(c.label.replace(" replacement", "").replace(" inspection", "")) + "</option>"; }).join("");
     $("#fc-zip").value = qs("zip") || "";
     function show(z) {
       API.forecastByZip(z).then(function (rows) {
-        out.innerHTML = rows.length ? '<div class="scroll-x"><table><thead><tr><th>Item</th><th class="mono">Reports</th><th class="mono">Median age</th><th class="mono">Due soon</th><th></th></tr></thead><tbody>' + rows.map(function (x) { return "<tr><td>" + esc(catLabel(x.item)) + '</td><td class="mono">' + x.reports + '</td><td class="mono">' + x.median_age_years + ' yrs</td><td class="mono">' + x.due_next_2y + '</td><td><a class="btn small" href="/start/?zip=' + z + "&category=" + x.item + '">Start bundle</a></td></tr>'; }).join("") + "</tbody></table></div>" : '<p class="muted">No reports for ' + esc(z) + " yet. Add yours above and share the page with neighbors.</p>";
+        out.innerHTML = rows.length ? '<div class="scroll-x"><table><thead><tr><th>Item</th><th class="mono">Reports</th><th class="mono">Median age</th><th class="mono">Due soon</th><th></th></tr></thead><tbody>' + rows.map(function (x) { return "<tr><td>" + esc(catLabel(x.item)) + '</td><td class="mono">' + num(x.reports) + '</td><td class="mono">' + num(x.median_age_years) + ' yrs</td><td class="mono">' + num(x.due_next_2y) + '</td><td><a class="btn small" href="/start/?zip=' + eu(z) + "&category=" + eu(x.item) + '">Start bundle</a></td></tr>'; }).join("") + "</tbody></table></div>" : '<p class="muted">No reports for ' + esc(z) + " yet. Add yours above and share the page with neighbors.</p>";
       }).catch(fail);
     }
     f.onsubmit = function (e) { e.preventDefault(); var z = $("#fc-zip").value.trim(); if (!zipOk(z)) return toast("Enter a 5-digit ZIP.", true); show(z); };
@@ -733,49 +810,48 @@
     if (zipOk($("#fc-zip").value)) show($("#fc-zip").value);
   };
 
+  /* What-if calculators: pure arithmetic on numbers the visitor enters. No built-in discount or price claims. */
   pages.savings = function () {
-    var f = $("#calc"), sel = $("#c-cat");
-    sel.innerHTML = catOptions("gutter-cleaning");
+    var f = $("#calc");
     function run() {
-      var c = CATS.filter(function (x) { return x.slug === sel.value; })[0] || { est_solo_price: 0 }, homes = Number($("#c-homes").value), flex = $("#c-flex").checked;
-      var disc = Math.min(0.34, 0.12 + homes * 0.012) + (flex ? 0.05 : 0), each = c.est_solo_price * (1 - disc);
-      $("#c-homes-v").textContent = homes;
-      $("#c-out").innerHTML = '<span class="muted">Estimated bundle price per home</span><span class="big">' + money(each) + '</span><span class="muted">vs. about ' + money(c.est_solo_price) + " solo · you keep about " + money(c.est_solo_price - each) + " (" + Math.round(disc * 100) + '%)</span><span class="muted">Street saves ' + money((c.est_solo_price - each) * homes) + " together</span>";
+      var quote = num($("#c-quote").value), pct = Math.max(0, Math.min(40, num($("#c-pct").value))), homes = Math.max(1, Math.min(25, Math.floor(num($("#c-homes").value)) || 0));
+      $("#c-pct-v").textContent = pct + "%"; $("#c-homes-v").textContent = homes;
+      var out = $("#c-out");
+      if (!(quote > 0)) { out.innerHTML = '<span class="muted">Enter a quote you received for this service to start.</span>'; return; }
+      if (!pct) { out.innerHTML = '<span class="muted">Now move the slider to test a "what if bids come in lower" number.</span>'; return; }
+      var each = quote * (1 - pct / 100);
+      out.innerHTML = '<span class="muted">If bids come in ' + pct + '% lower, each home would pay</span><span class="big">' + money(each) + '</span><span class="muted">instead of ' + money(quote) + ', a difference of ' + money(quote - each) + ' per home and ' + money((quote - each) * homes) + " across " + homes + " homes.</span>";
     }
     f.addEventListener("input", run); run();
     var p = $("#pcalc");
     function prun() {
-      var jobs = Number($("#p-jobs").value), drive = Number($("#p-drive").value), rate = Number($("#p-rate").value);
+      var jobs = Math.max(1, Math.floor(num($("#p-jobs").value))), drive = num($("#p-drive").value), street = $("#p-street").value, rate = num($("#p-rate").value);
       $("#p-jobs-v").textContent = jobs; $("#p-drive-v").textContent = drive;
-      var scattered = jobs * drive, herd = Math.max(5, drive * 0.25) + (jobs - 1) * 3, saved = (scattered - herd) / 60;
-      $("#p-out").innerHTML = '<span class="muted">Drive time saved per route</span><span class="big">' + saved.toFixed(1) + ' hrs</span><span class="muted">' + Math.round(scattered) + " min scattered vs. " + Math.round(herd) + " min on one street · worth about " + money(saved * rate) + " in crew time</span>";
+      var out = $("#p-out");
+      if (street === "") { out.innerHTML = '<span class="muted">Enter your drive time between homes on one street to compare.</span>'; return; }
+      var scattered = jobs * drive, oneStreet = drive + (jobs - 1) * num(street), saved = (scattered - oneStreet) / 60;
+      out.innerHTML = '<span class="muted">With your numbers, drive time per route changes by</span><span class="big">' + saved.toFixed(1) + ' hrs</span><span class="muted">' + Math.round(scattered) + " min scattered vs. " + Math.round(oneStreet) + " min on one street" + (rate > 0 ? " · about " + money(saved * rate) + " of crew time at your hourly cost" : "") + "</span>";
     }
     p.addEventListener("input", prun); prun();
   };
 
   pages.agents = function () {
     API.listHerds({ status: "open" }).then(function (hs) {
-      var feed = { herdwell_protocol: "1.0", generated_at: new Date().toISOString(), herds: hs.slice(0, 3).map(function (h) { return { id: h.id, code: h.code, service: h.category, label: h.label, zip: h.zip, area: h.street_area, status: h.status, homes: h.member_count, threshold: h.threshold, best_price_per_home: h.best_price, typical_solo_price: h.est_solo_price, bidding_closes_at: h.bid_closes_at, flexible_timing: h.flex, url: (CFG.SITE || location.origin) + "/bundle/?id=" + h.id, example: !!h.is_example }; }) };
+      var feed = { streetbundle_protocol: "1.0", generated_at: new Date().toISOString() };
+      if (!LIVE || hs.every(function (h) { return h.is_example; })) feed.note = "Preview data: example bundles only, not real customers or prices.";
+      feed.bundles = hs.slice(0, 3).map(function (h) { return { bundle_id: h.id, code: h.code, service: h.category, label: h.label, zip: h.zip, area: h.street_area, status: h.status, homes: h.member_count, threshold: h.threshold, best_price_per_home: h.best_price, example_solo_quote: h.is_example ? h.est_solo_price : null, bidding_closes_at: h.bid_closes_at, flexible_timing: h.flex, url: (CFG.SITE || location.origin) + "/bundle/?id=" + eu(h.id), example: !!h.is_example }; });
       $("#live-feed").textContent = JSON.stringify(feed, null, 2);
     }).catch(fail);
     var base = LIVE ? CFG.SUPABASE_URL + "/functions/v1/agent-api" : (CFG.SITE || "") + "/api/";
     $$(".api-base").forEach(function (e) { e.textContent = base; });
   };
 
-  pages.contact = function () {
-    var f = $("#ct"); if (!f) return;
-    f.onsubmit = function (e) {
-      e.preventDefault(); var b = f.querySelector("button"); b.disabled = true;
-      fetch("https://formsubmit.co/ajax/info@eyetoad.com", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ _subject: "StreetBundle contact: " + f.topic.value, name: f.name.value, email: f.email.value, topic: f.topic.value, message: f.message.value, _template: "table" }) })
-        .then(function (r) { if (!r.ok) throw new Error("Couldn't send. Call us instead."); f.innerHTML = '<h3>Thanks. We got it.</h3><p class="muted">We reply within one business day.</p>'; })
-        .catch(function (er) { b.disabled = false; fail(er); });
-    };
-  };
+  /* /contact/ uses the Lead Net form in /assets/lead.js (no third-party form service) */
 
   pages.bundle = pages.herd; pages.bundles = pages.herds;
 
   /* ================= boot ================= */
-  wireChrome(); demoBar();
+  wireChrome(); demoBar(); watchBars(); foundingSections();
   API.init().then(function () { return API.categories(); }).then(function (c) { CATS = c || []; return refreshSession(); }).then(function () {
     heroForm();
     if (pages[PAGE]) pages[PAGE]();
