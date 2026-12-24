@@ -489,7 +489,7 @@
   function catLabel(s) { var c = CATS.filter(function (x) { return x.slug === s; })[0]; return c ? c.label : s; }
   function catOptions(sel, any) { return (any ? '<option value="">' + esc(any) + "</option>" : "") + CATS.map(function (c) { return '<option value="' + esc(c.slug) + '"' + (c.slug === sel ? " selected" : "") + ">" + esc(c.label) + "</option>"; }).join(""); }
   function homesTxt(n, t) { n = num(n); t = num(t); return n >= t ? n + " homes" : n + "/" + t + " homes"; }
-  function meter(n, t) { n = Math.max(0, Math.min(500, Math.floor(num(n)))); t = Math.max(0, Math.min(500, Math.floor(num(t)))); var s = "", total = Math.max(t, n); for (var i = 0; i < total; i++) s += "<i" + (i < n ? ' class="on"' : "") + "></i>"; return '<div class="meter" aria-label="' + n + " of " + t + ' homes">' + s + "</div>"; }
+  function meter(n, t) { n = Math.max(0, Math.min(500, Math.floor(num(n)))); t = Math.max(0, Math.min(500, Math.floor(num(t)))); var s = "", total = Math.max(t, n); for (var i = 0; i < total; i++) s += "<i" + (i < n ? ' class="on"' : "") + "></i>"; return '<div class="meter" role="img" aria-label="' + n + " of " + t + ' homes">' + s + "</div>"; }
   function herdCard(h) {
     var pct = Math.max(0, Math.min(100, Math.round(num(h.member_count) / (num(h.threshold) || 1) * 100))), save = h.is_example && h.best_price && h.est_solo_price ? Math.max(0, Math.round((1 - h.best_price / h.est_solo_price) * 100)) : null;
     return '<article class="hcard"><div class="meta">' + chip(h.status) + (h.is_example ? '<span class="chip ex">Example</span>' : "") + (h.flex ? '<span class="chip">Flex timing</span>' : "") + "</div>" +
